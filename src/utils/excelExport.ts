@@ -3,7 +3,6 @@ import type { Expense, ProjectDatabase, ProjectFinancialReport } from '../types/
 import {
   PAYMENT_METHOD_LABELS,
   PAYMENT_STATUS_LABELS,
-  SETTLEMENT_TAG_LABELS,
   TRANSFER_PURPOSE_LABELS,
 } from './format';
 import { getTodayJalali } from './jalali';
@@ -40,12 +39,9 @@ export function exportExpensesToExcel(
       'دسته هزینه',
       'مبلغ (تومان)',
       'پرداخت‌کننده',
-      'پرداخت‌شونده',
+      'پرداخت به',
       'روش پرداخت',
-      'شماره چک',
-      'تاریخ سررسید',
       'وضعیت پرداخت',
-      'وضعیت تسویه شرکا',
       'توضیحات',
     ],
   ];
@@ -66,21 +62,18 @@ export function exportExpensesToExcel(
       partnerMap.get(exp.payerPartnerId) ?? 'نامشخص',
       exp.payee,
       PAYMENT_METHOD_LABELS[exp.paymentMethod] ?? exp.paymentMethod,
-      exp.checkNumber || '',
-      exp.checkDueDate || '',
       PAYMENT_STATUS_LABELS[exp.paymentStatus],
-      SETTLEMENT_TAG_LABELS[exp.settlementTag],
       exp.notes || '',
     ]);
   });
 
   rows.push([]);
-  rows.push(['', '', 'جمع هزینه‌های پرداخت‌شده', '', totalPaid, '', '', '', '', '', '', '', '']);
-  rows.push(['', '', 'جمع هزینه‌های پرداخت‌نشده', '', totalUnpaid, '', '', '', '', '', '', '', '']);
-  rows.push(['', '', 'جمع کل هزینه‌های جدول', '', totalPaid + totalUnpaid, '', '', '', '', '', '', '', '']);
+  rows.push(['', '', 'جمع هزینه‌های پرداخت‌شده', '', totalPaid, '', '', '', '', '']);
+  rows.push(['', '', 'جمع هزینه‌های پرداخت‌نشده', '', totalUnpaid, '', '', '', '', '']);
+  rows.push(['', '', 'جمع کل هزینه‌های جدول', '', totalPaid + totalUnpaid, '', '', '', '', '']);
 
   const ws = XLSX.utils.aoa_to_sheet(rows);
-  applyRtlAndWidths(ws, [7, 13, 28, 18, 18, 22, 22, 14, 14, 13, 14, 16, 28]);
+  applyRtlAndWidths(ws, [7, 13, 28, 18, 18, 22, 22, 14, 14, 28]);
 
   // Apply numeric comma format on amount column (index 4 -> E)
   for (let r = 1; r < rows.length; r += 1) {
@@ -235,7 +228,7 @@ export function exportFullFinancialReportExcel(
   // Sheet 4: Expenses Detail
   const expList = filteredExpenses ?? db.expenses;
   const expRows: (string | number)[][] = [
-    ['ردیف', 'تاریخ', 'عنوان آیتم', 'دسته', 'مبلغ (تومان)', 'پرداخت‌کننده', 'فروشنده / دریافت‌کننده', 'روش پرداخت', 'شماره چک', 'سررسید', 'وضعیت پرداخت', 'وضعیت تسویه شرکا', 'توضیحات'],
+    ['ردیف', 'تاریخ', 'عنوان آیتم', 'دسته هزینه', 'مبلغ (تومان)', 'پرداخت‌کننده', 'پرداخت به', 'روش پرداخت', 'وضعیت پرداخت', 'توضیحات'],
   ];
   expList.forEach((exp, i) => {
     expRows.push([
@@ -247,15 +240,12 @@ export function exportFullFinancialReportExcel(
       partnerMap.get(exp.payerPartnerId) ?? 'نامشخص',
       exp.payee,
       PAYMENT_METHOD_LABELS[exp.paymentMethod],
-      exp.checkNumber,
-      exp.checkDueDate,
       PAYMENT_STATUS_LABELS[exp.paymentStatus],
-      SETTLEMENT_TAG_LABELS[exp.settlementTag],
       exp.notes,
     ]);
   });
   const wsExp = XLSX.utils.aoa_to_sheet(expRows);
-  applyRtlAndWidths(wsExp, [7, 13, 28, 18, 18, 22, 20, 14, 14, 13, 14, 16, 26]);
+  applyRtlAndWidths(wsExp, [7, 13, 28, 18, 18, 22, 20, 14, 14, 26]);
   for (let r = 1; r < expRows.length; r += 1) {
     const ref = XLSX.utils.encode_cell({ r, c: 4 });
     if (wsExp[ref] && typeof wsExp[ref].v === 'number') wsExp[ref].z = '#,##0';

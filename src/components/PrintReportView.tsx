@@ -244,8 +244,8 @@ export function PrintReportView({ db, report, config }: PrintReportViewProps) {
                     <th>دسته</th>
                     <th>مبلغ (تومان)</th>
                     <th>پرداخت‌کننده</th>
-                    <th>فروشنده / گیرنده</th>
-                    <th>روش / چک</th>
+                    <th>پرداخت به</th>
+                    <th>روش پرداخت</th>
                     <th>وضعیت</th>
                   </tr>
                 </thead>
@@ -262,12 +262,7 @@ export function PrintReportView({ db, report, config }: PrintReportViewProps) {
                       <td className="font-semibold">{formatToman(exp.amount)}</td>
                       <td>{partnerMap.get(exp.payerPartnerId) ?? '—'}</td>
                       <td>{exp.payee || '—'}</td>
-                      <td>
-                        {PAYMENT_METHOD_LABELS[exp.paymentMethod]}
-                        {exp.paymentMethod === 'check' && exp.checkNumber
-                          ? ` (${toPersianDigits(exp.checkNumber)} - ${formatJalaliDisplay(exp.checkDueDate)})`
-                          : ''}
-                      </td>
+                      <td>{PAYMENT_METHOD_LABELS[exp.paymentMethod]}</td>
                       <td className={exp.paymentStatus === 'paid' ? 'text-green-700' : 'text-red-700'}>
                         {PAYMENT_STATUS_LABELS[exp.paymentStatus]}
                       </td>

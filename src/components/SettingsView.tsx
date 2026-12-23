@@ -1,9 +1,11 @@
 import { useMemo, useRef, useState } from 'react';
 import {
   Download,
+  HelpCircle,
   History,
   Layers,
   MapPin,
+  Pencil,
   Plus,
   RotateCcw,
   Save,
@@ -11,6 +13,7 @@ import {
   Trash2,
   Upload,
   Users,
+  X,
 } from 'lucide-react';
 import type {
   ExpenseCategory,
@@ -24,6 +27,7 @@ import type {
 import {
   BASIS_POINTS_TOTAL,
   computeCurrentLandOwnership,
+  getEffectiveSharePeriod,
   sortSharePeriods,
   validateSharesSum,
 } from '../engine/accounting';
@@ -54,10 +58,13 @@ interface SettingsViewProps {
   onUpdateProject: (project: ProjectInfo) => void;
   onUpdateLand: (land: LandInfo) => void;
   onAddLandTransfer: (transfer: LandShareTransfer) => void;
+  onUpdateLandTransfer: (transfer: LandShareTransfer) => void;
   onDeleteLandTransfer: (id: string) => void;
   onAddPartner: (partner: Partner) => void;
   onUpdatePartner: (partner: Partner) => void;
   onAddSharePeriod: (period: SharePeriod) => void;
+  onUpdateSharePeriod: (period: SharePeriod) => void;
+  onDeleteSharePeriod: (id: string) => void;
   onAddCategory: (category: ExpenseCategory) => void;
   onUpdateCategory: (category: ExpenseCategory) => void;
   onRestoreBackup: (newDb: ProjectDatabase, summary: string) => Promise<void>;
@@ -73,10 +80,13 @@ export function SettingsView({
   onUpdateProject,
   onUpdateLand,
   onAddLandTransfer,
+  onUpdateLandTransfer,
   onDeleteLandTransfer,
   onAddPartner,
   onUpdatePartner,
   onAddSharePeriod,
+  onUpdateSharePeriod,
+  onDeleteSharePeriod,
   onAddCategory,
   onUpdateCategory,
   onRestoreBackup,
@@ -127,6 +137,14 @@ export function SettingsView({
   const [ltNotes, setLtNotes] = useState('');
   const [ltError, setLtError] = useState('');
   const [confirmDeleteLtId, setConfirmDeleteLtId] = useState<string | null>(null);
+  const [editingLtId, setEditingLtId] = useState<string | null>(null);
+  const [editLtDate, setEditLtDate] = useState('');
+  const [editLtSeller, setEditLtSeller] = useState('');
+  const [editLtBuyer, setEditLtBuyer] = useState('');
+  const [editLtPercent, setEditLtPercent] = useState('');
+  const [editLtAmountText, setEditLtAmountText] = useState('');
+  const [editLtNotes, setEditLtNotes] = useState('');
+  const [editLtError, setEditLtError] = useState('');
 
   // --- Partner Add State ---
   const [newPartnerName, setNewPartnerName] = useState('');
@@ -151,6 +169,17 @@ export function SettingsView({
   });
   const [spError, setSpError] = useState('');
   const [spSuccess, setSpSuccess] = useState('');
+  const [showEffectiveDateHelp, setShowEffectiveDateHelp] = useState(false);
+  const [hoverEffectiveDateHelp, setHoverEffectiveDateHelp] = useState(false);
+
+  // --- Edit / Delete Share Period State ---
+  const [editingSpId, setEditingSpId] = useState<string | null>(null);
+  const [editSpDate, setEditSpDate] = useState('');
+  const [editSpInputs, setEditSpInputs] = useState<Record<string, string>>({});
+  const [editSpNotes, setEditSpNotes] = useState('');
+  const [editSpError, setEditSpError] = useState('');
+  const [confirmDeleteSpId, setConfirmDeleteSpId] = useState<string | null>(null);
+  const [spDeleteWarningError, setSpDeleteWarningError] = useState('');
 
   // --- Category State ---
   const [newCategoryName, setNewCategoryName] = useState('');
@@ -268,6 +297,53 @@ export function SettingsView({
     setLtNotes('');
   };
 
+  const startEditLandTransfer = (lt: LandShareTransfer) => {
+    setConfirmDeleteLtId(null);
+    setEditLtError('');
+    setEditingLtId(lt.id);
+    setEditLtDate(lt.date);
+    setEditLtSeller(lt.sellerPartnerId);
+    setEditLtBuyer(lt.buyerPartnerId);
+    setEditLtPercent(formatBpAsInput(lt.shareBasisPoints));
+    setEditLtAmountText(formatTomanEditable(lt.agreedAmount));
+    setEditLtNotes(lt.notes);
+  };
+
+  const handleSaveEditLandTransfer = (lt: LandShareTransfer) => {
+    setEditLtError('');
+    const normDate = normalizeJalaliDate(editLtDate);
+    const bp = parsePercentToBp(editLtPercent);
+    const amount = parseTomanInput(editLtAmountText);
+
+    if (!normDate) {
+      setEditLtError('تاریخ انتقال سهم معتبر نیست (مثال: 1404/01/15).');
+      return;
+    }
+    if (!editLtSeller || !editLtBuyer || editLtSeller === editLtBuyer) {
+      setEditLtError('شریک فروشنده و خریدار باید دو شریک متفاوت باشند.');
+      return;
+    }
+    if (bp <= 0 || bp > BASIS_POINTS_TOTAL) {
+      setEditLtError('درصد منتقل‌شده باید بین ۰٫۰۱ تا ۱۰۰ درصد باشد.');
+      return;
+    }
+    if (amount <= 0) {
+      setEditLtError('مبلغ توافق‌شده انتقال سهم باید بزرگ‌تر از صفر باشد.');
+      return;
+    }
+
+    onUpdateLandTransfer({
+      ...lt,
+      date: normDate,
+      sellerPartnerId: editLtSeller,
+      buyerPartnerId: editLtBuyer,
+      shareBasisPoints: bp,
+      agreedAmount: amount,
+      notes: editLtNotes.trim(),
+    });
+    setEditingLtId(null);
+  };
+
   const handleAddNewPartner = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newPartnerName.trim()) return;
@@ -330,6 +406,82 @@ export function SettingsView({
   const spCurrentSumBp = useMemo(() => {
     return db.partners.reduce((sum, p) => sum + parsePercentToBp(spInputs[p.id] ?? '0'), 0);
   }, [db.partners, spInputs]);
+
+  const editSpSumBp = useMemo(() => {
+    if (!editingSpId) return 0;
+    return db.partners.reduce((sum, p) => sum + parsePercentToBp(editSpInputs[p.id] ?? '0'), 0);
+  }, [db.partners, editSpInputs, editingSpId]);
+
+  const pendingDeletePeriod = useMemo(
+    () => db.sharePeriods.find((sp) => sp.id === confirmDeleteSpId) ?? null,
+    [db.sharePeriods, confirmDeleteSpId]
+  );
+
+  const affectedExpensesCountForDelete = useMemo(() => {
+    if (!confirmDeleteSpId) return 0;
+    return db.expenses.filter(
+      (exp) => getEffectiveSharePeriod(db.sharePeriods, exp.date)?.id === confirmDeleteSpId
+    ).length;
+  }, [confirmDeleteSpId, db.expenses, db.sharePeriods]);
+
+  const startEditSharePeriod = (sp: SharePeriod) => {
+    setConfirmDeleteSpId(null);
+    setSpDeleteWarningError('');
+    setEditSpError('');
+    setEditingSpId(sp.id);
+    setEditSpDate(sp.effectiveDate);
+    const map: Record<string, string> = {};
+    for (const p of db.partners) {
+      map[p.id] = formatBpAsInput(sp.shares[p.id] ?? 0);
+    }
+    setEditSpInputs(map);
+    setEditSpNotes(sp.notes);
+  };
+
+  const handleSaveEditSharePeriod = (sp: SharePeriod) => {
+    setEditSpError('');
+    const normDate = normalizeJalaliDate(editSpDate);
+    if (!normDate) {
+      setEditSpError('تاریخ مؤثر شمسی معتبر نیست (مثال: 1404/06/01).');
+      return;
+    }
+
+    const shares: Record<string, number> = {};
+    for (const p of db.partners) {
+      shares[p.id] = parsePercentToBp(editSpInputs[p.id] ?? '0');
+    }
+
+    const check = validateSharesSum(shares);
+    if (!check.valid) {
+      setEditSpError(
+        `مجموع درصد مشارکت در ویرایش باید دقیقاً ۱۰۰٪ باشد (جمع فعلی: ${formatPercentFromBp(
+          check.totalBp
+        )}).`
+      );
+      return;
+    }
+
+    onUpdateSharePeriod({
+      ...sp,
+      effectiveDate: normDate,
+      shares,
+      notes: editSpNotes.trim(),
+    });
+    setEditingSpId(null);
+  };
+
+  const handleRequestDeleteSharePeriod = (spId: string) => {
+    setEditingSpId(null);
+    setEditSpError('');
+    if (db.sharePeriods.length <= 1) {
+      setSpDeleteWarningError(
+        'حداقل یک بازه درصد مشارکت باید در پروژه باقی بماند و امکان حذف آخرین بازه وجود ندارد.'
+      );
+      return;
+    }
+    setSpDeleteWarningError('');
+    setConfirmDeleteSpId(spId);
+  };
 
   const handleEqualizeShares = () => {
     const active = db.partners.filter((p) => p.active);
@@ -774,71 +926,201 @@ export function SettingsView({
                 هنوز معامله انتقال سهم زمینی بین شرکا ثبت نشده است.
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs tabular-nums">
-                  <thead>
-                    <tr className="border-b border-slate-200 text-slate-500">
-                      <th className="py-2 px-2 text-right font-medium">تاریخ</th>
-                      <th className="py-2 px-2 text-right font-medium">فروشنده سهم</th>
-                      <th className="py-2 px-2 text-right font-medium">خریدار سهم</th>
-                      <th className="py-2 px-2 text-right font-medium">درصد منتقل‌شده</th>
-                      <th className="py-2 px-2 text-right font-medium">مبلغ توافق‌شده (تومان)</th>
-                      <th className="py-2 px-2 text-right font-medium">توضیحات</th>
-                      <th className="py-2 px-2 text-left font-medium">حذف</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {db.landShareTransfers.map((lt) => (
-                      <tr key={lt.id} className="hover:bg-slate-50/70">
-                        <td className="py-2 px-2">{formatJalaliDisplay(lt.date)}</td>
-                        <td className="py-2 px-2 font-medium">
-                          {partnerMap.get(lt.sellerPartnerId) ?? lt.sellerPartnerId}
-                        </td>
-                        <td className="py-2 px-2 font-medium">
-                          {partnerMap.get(lt.buyerPartnerId) ?? lt.buyerPartnerId}
-                        </td>
-                        <td className="py-2 px-2 font-semibold text-[#0D9488]">
-                          {formatPercentFromBp(lt.shareBasisPoints)}
-                        </td>
-                        <td className="py-2 px-2 font-bold text-[#0F2942]">
-                          {formatToman(lt.agreedAmount)}
-                        </td>
-                        <td className="py-2 px-2 text-slate-600">{lt.notes || '—'}</td>
-                        <td className="py-2 px-2 text-left">
-                          {confirmDeleteLtId === lt.id ? (
-                            <div className="inline-flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  onDeleteLandTransfer(lt.id);
-                                  setConfirmDeleteLtId(null);
-                                }}
-                                className="px-2 py-0.5 text-[11px] font-semibold text-white bg-[#DC2626] rounded cursor-pointer"
-                              >
-                                تأیید
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteLtId(null)}
-                                className="px-1.5 py-0.5 text-[11px] text-slate-600 cursor-pointer"
-                              >
-                                لغو
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteLtId(lt.id)}
-                              className="p-1 text-slate-400 hover:text-[#DC2626] cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </td>
+              <div className="space-y-2.5">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs tabular-nums">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-slate-500">
+                        <th className="py-2 px-2 text-right font-medium">تاریخ</th>
+                        <th className="py-2 px-2 text-right font-medium">فروشنده سهم</th>
+                        <th className="py-2 px-2 text-right font-medium">خریدار سهم</th>
+                        <th className="py-2 px-2 text-right font-medium">درصد منتقل‌شده</th>
+                        <th className="py-2 px-2 text-right font-medium">مبلغ توافق‌شده (تومان)</th>
+                        <th className="py-2 px-2 text-right font-medium">توضیحات</th>
+                        <th className="py-2 px-2 text-left font-medium">عملیات</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {db.landShareTransfers.map((lt) => {
+                        const isEditing = editingLtId === lt.id;
+                        return (
+                          <tr
+                            key={lt.id}
+                            className={isEditing ? 'bg-teal-50/40' : 'hover:bg-slate-50/70'}
+                          >
+                            <td className="py-2 px-2">
+                              {isEditing ? (
+                                <input
+                                  type="text"
+                                  value={editLtDate}
+                                  onChange={(e) => setEditLtDate(e.target.value)}
+                                  dir="ltr"
+                                  className="w-24 px-1.5 py-1 bg-white border border-slate-300 rounded text-left tabular-nums"
+                                />
+                              ) : (
+                                formatJalaliDisplay(lt.date)
+                              )}
+                            </td>
+                            <td className="py-2 px-2 font-medium">
+                              {isEditing ? (
+                                <select
+                                  value={editLtSeller}
+                                  onChange={(e) => setEditLtSeller(e.target.value)}
+                                  className="w-32 px-1.5 py-1 bg-white border border-slate-300 rounded"
+                                >
+                                  {db.partners.map((p) => (
+                                    <option key={p.id} value={p.id}>
+                                      {p.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                partnerMap.get(lt.sellerPartnerId) ?? lt.sellerPartnerId
+                              )}
+                            </td>
+                            <td className="py-2 px-2 font-medium">
+                              {isEditing ? (
+                                <select
+                                  value={editLtBuyer}
+                                  onChange={(e) => setEditLtBuyer(e.target.value)}
+                                  className="w-32 px-1.5 py-1 bg-white border border-slate-300 rounded"
+                                >
+                                  {db.partners.map((p) => (
+                                    <option key={p.id} value={p.id}>
+                                      {p.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                partnerMap.get(lt.buyerPartnerId) ?? lt.buyerPartnerId
+                              )}
+                            </td>
+                            <td className="py-2 px-2 font-semibold text-[#0D9488]">
+                              {isEditing ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <input
+                                    type="text"
+                                    value={editLtPercent}
+                                    onChange={(e) => setEditLtPercent(e.target.value)}
+                                    dir="ltr"
+                                    className="w-16 px-1.5 py-1 bg-white border border-slate-300 rounded text-left tabular-nums text-[#0F172A]"
+                                  />
+                                  <span className="text-slate-500">٪</span>
+                                </div>
+                              ) : (
+                                formatPercentFromBp(lt.shareBasisPoints)
+                              )}
+                            </td>
+                            <td className="py-2 px-2 font-bold text-[#0F2942]">
+                              {isEditing ? (
+                                <input
+                                  type="text"
+                                  value={editLtAmountText}
+                                  onChange={(e) => {
+                                    const n = parseTomanInput(e.target.value);
+                                    setEditLtAmountText(n ? formatTomanEditable(n) : '');
+                                  }}
+                                  dir="ltr"
+                                  className="w-32 px-1.5 py-1 bg-white border border-slate-300 rounded text-left font-medium tabular-nums"
+                                />
+                              ) : (
+                                formatToman(lt.agreedAmount)
+                              )}
+                            </td>
+                            <td className="py-2 px-2 text-slate-600">
+                              {isEditing ? (
+                                <input
+                                  type="text"
+                                  value={editLtNotes}
+                                  onChange={(e) => setEditLtNotes(e.target.value)}
+                                  className="w-full min-w-[120px] px-1.5 py-1 bg-white border border-slate-300 rounded"
+                                />
+                              ) : (
+                                lt.notes || '—'
+                              )}
+                            </td>
+                            <td className="py-2 px-2 text-left whitespace-nowrap">
+                              {isEditing ? (
+                                <div className="inline-flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSaveEditLandTransfer(lt)}
+                                    className="text-[#0D9488] hover:text-[#0F766E] font-semibold cursor-pointer"
+                                  >
+                                    ذخیره
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingLtId(null);
+                                      setEditLtError('');
+                                    }}
+                                    className="text-slate-500 hover:text-slate-800 cursor-pointer"
+                                  >
+                                    انصراف
+                                  </button>
+                                </div>
+                              ) : confirmDeleteLtId === lt.id ? (
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onDeleteLandTransfer(lt.id);
+                                      setConfirmDeleteLtId(null);
+                                    }}
+                                    className="px-2 py-0.5 text-[11px] font-semibold text-white bg-[#DC2626] rounded cursor-pointer"
+                                  >
+                                    تأیید حذف
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteLtId(null)}
+                                    className="px-1.5 py-0.5 text-[11px] text-slate-600 cursor-pointer"
+                                  >
+                                    لغو
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="inline-flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => startEditLandTransfer(lt)}
+                                    title="ویرایش معامله انتقال سهم"
+                                    className="inline-flex items-center gap-1 text-[#0F2942] hover:text-[#0D9488] cursor-pointer"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                    ویرایش
+                                  </button>
+                                  <span aria-hidden="true" className="text-slate-300">
+                                    ·
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingLtId(null);
+                                      setEditLtError('');
+                                      setConfirmDeleteLtId(lt.id);
+                                    }}
+                                    title="حذف معامله انتقال سهم"
+                                    className="inline-flex items-center gap-1 text-slate-500 hover:text-[#DC2626] cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    حذف
+                                  </button>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                {editLtError && (
+                  <div className="text-xs text-[#DC2626] font-medium bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                    {editLtError}
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -1048,7 +1330,49 @@ export function SettingsView({
             >
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-slate-600 mb-1">تاریخ مؤثر تغییر (شمسی)</label>
+                  <div className="flex items-center gap-1.5 mb-1 relative">
+                    <label className="text-slate-600">تاریخ مؤثر تغییر (شمسی)</label>
+                    <div
+                      className="relative inline-flex items-center"
+                      onMouseEnter={() => setHoverEffectiveDateHelp(true)}
+                      onMouseLeave={() => setHoverEffectiveDateHelp(false)}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setShowEffectiveDateHelp((prev) => !prev)}
+                        aria-label="توضیح تاریخ مؤثر تغییر"
+                        aria-expanded={showEffectiveDateHelp}
+                        className="inline-flex items-center justify-center text-slate-400 hover:text-[#0D9488] focus:outline-none cursor-pointer"
+                      >
+                        <HelpCircle className="w-3.5 h-3.5" />
+                      </button>
+                      {(showEffectiveDateHelp || hoverEffectiveDateHelp) && (
+                        <div
+                          role="tooltip"
+                          className="absolute z-30 top-6 right-0 w-72 sm:w-80 bg-[#0F2942] text-white text-[11px] leading-6 rounded-lg shadow-lg p-3 border border-slate-700"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <p>
+                              تاریخ مؤثر تغییر، تاریخی است که از آن روز به بعد درصد مشارکت جدید
+                              اعمال می‌شود. هزینه‌های ثبت‌شده قبل از این تاریخ با درصد مشارکت قبلی
+                              محاسبه می‌شوند و تغییر درصد مشارکت، محاسبات و سوابق مالی گذشته را
+                              تغییر نمی‌دهد.
+                            </p>
+                            {showEffectiveDateHelp && (
+                              <button
+                                type="button"
+                                onClick={() => setShowEffectiveDateHelp(false)}
+                                aria-label="بستن راهنما"
+                                className="text-slate-300 hover:text-white shrink-0 cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
                   <input
                     type="text"
                     value={spDate}
@@ -1117,36 +1441,205 @@ export function SettingsView({
               {spSuccess && <div className="text-xs text-[#16A34A] font-medium">{spSuccess}</div>}
             </form>
 
-            {/* Share Periods History Table */}
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs tabular-nums">
-                <thead>
-                  <tr className="border-b border-slate-200 text-slate-500">
-                    <th className="py-2 px-2 text-right font-medium">تاریخ مؤثر</th>
-                    {db.partners.map((p) => (
-                      <th key={p.id} className="py-2 px-2 text-right font-medium">
-                        {p.name}
-                      </th>
-                    ))}
-                    <th className="py-2 px-2 text-right font-medium">توضیحات</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {sortedPeriods.map((sp) => (
-                    <tr key={sp.id}>
-                      <td className="py-2.5 px-2 font-semibold text-[#0F2942]">
-                        {formatJalaliDisplay(sp.effectiveDate)}
-                      </td>
+            {/* Share Periods History Table with Edit & Delete */}
+            <div className="space-y-2.5">
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs tabular-nums">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-slate-500">
+                      <th className="py-2 px-2 text-right font-medium">تاریخ مؤثر</th>
                       {db.partners.map((p) => (
-                        <td key={p.id} className="py-2.5 px-2">
-                          {formatPercentFromBp(sp.shares[p.id] ?? 0)}
-                        </td>
+                        <th key={p.id} className="py-2 px-2 text-right font-medium">
+                          {p.name}
+                        </th>
                       ))}
-                      <td className="py-2.5 px-2 text-slate-600">{sp.notes || '—'}</td>
+                      <th className="py-2 px-2 text-right font-medium">توضیحات</th>
+                      <th className="py-2 px-2 text-left font-medium">عملیات</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {sortedPeriods.map((sp) => {
+                      const isEditing = editingSpId === sp.id;
+                      const isOnlyPeriod = db.sharePeriods.length <= 1;
+                      return (
+                        <tr
+                          key={sp.id}
+                          className={isEditing ? 'bg-teal-50/40' : 'hover:bg-slate-50/70'}
+                        >
+                          <td className="py-2.5 px-2 font-semibold text-[#0F2942]">
+                            {isEditing ? (
+                              <input
+                                type="text"
+                                value={editSpDate}
+                                onChange={(e) => setEditSpDate(e.target.value)}
+                                dir="ltr"
+                                className="w-24 px-1.5 py-1 bg-white border border-slate-300 rounded text-left tabular-nums"
+                              />
+                            ) : (
+                              formatJalaliDisplay(sp.effectiveDate)
+                            )}
+                          </td>
+                          {db.partners.map((p) => (
+                            <td key={p.id} className="py-2.5 px-2">
+                              {isEditing ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <input
+                                    type="text"
+                                    value={editSpInputs[p.id] ?? '0'}
+                                    onChange={(e) =>
+                                      setEditSpInputs((prev) => ({
+                                        ...prev,
+                                        [p.id]: e.target.value,
+                                      }))
+                                    }
+                                    dir="ltr"
+                                    className="w-16 px-1.5 py-1 bg-white border border-slate-300 rounded text-left tabular-nums font-semibold"
+                                  />
+                                  <span className="text-slate-500">٪</span>
+                                </div>
+                              ) : (
+                                formatPercentFromBp(sp.shares[p.id] ?? 0)
+                              )}
+                            </td>
+                          ))}
+                          <td className="py-2.5 px-2 text-slate-600">
+                            {isEditing ? (
+                              <input
+                                type="text"
+                                value={editSpNotes}
+                                onChange={(e) => setEditSpNotes(e.target.value)}
+                                className="w-full min-w-[140px] px-1.5 py-1 bg-white border border-slate-300 rounded"
+                              />
+                            ) : (
+                              sp.notes || '—'
+                            )}
+                          </td>
+                          <td className="py-2.5 px-2 text-left whitespace-nowrap">
+                            {isEditing ? (
+                              <div className="inline-flex items-center gap-2">
+                                <span
+                                  className={`text-[11px] font-semibold ${
+                                    editSpSumBp === BASIS_POINTS_TOTAL
+                                      ? 'text-[#16A34A]'
+                                      : 'text-[#DC2626]'
+                                  }`}
+                                >
+                                  جمع: {formatPercentFromBp(editSpSumBp)}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={editSpSumBp !== BASIS_POINTS_TOTAL}
+                                  onClick={() => handleSaveEditSharePeriod(sp)}
+                                  className="text-[#0D9488] hover:text-[#0F766E] disabled:text-slate-300 font-semibold cursor-pointer"
+                                >
+                                  ذخیره
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingSpId(null);
+                                    setEditSpError('');
+                                  }}
+                                  className="text-slate-500 hover:text-slate-800 cursor-pointer"
+                                >
+                                  انصراف
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="inline-flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => startEditSharePeriod(sp)}
+                                  className="inline-flex items-center gap-1 text-[#0F2942] hover:text-[#0D9488] cursor-pointer"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                  ویرایش
+                                </button>
+                                <span aria-hidden="true" className="text-slate-300">
+                                  ·
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRequestDeleteSharePeriod(sp.id)}
+                                  title={
+                                    isOnlyPeriod
+                                      ? 'حداقل یک بازه درصد مشارکت باید در پروژه باقی بماند'
+                                      : 'حذف این بازه درصد مشارکت'
+                                  }
+                                  className={`inline-flex items-center gap-1 cursor-pointer ${
+                                    isOnlyPeriod
+                                      ? 'text-slate-300 hover:text-slate-400'
+                                      : 'text-slate-500 hover:text-[#DC2626]'
+                                  }`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  حذف
+                                </button>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {editSpError && (
+                <div className="text-xs text-[#DC2626] font-medium bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                  {editSpError}
+                </div>
+              )}
+
+              {spDeleteWarningError && (
+                <div className="text-xs text-amber-800 font-medium bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                  {spDeleteWarningError}
+                </div>
+              )}
+
+              {pendingDeletePeriod && (
+                <div className="bg-red-50 border border-red-200 rounded-lg px-3.5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="text-[#991B1B] leading-relaxed space-y-1">
+                    <div className="font-semibold">
+                      تأیید حذف بازه درصد مشارکت با تاریخ مؤثر{' '}
+                      {formatJalaliDisplay(pendingDeletePeriod.effectiveDate)}
+                    </div>
+                    {affectedExpensesCountForDelete > 0 ? (
+                      <p>
+                        هشدار: تعداد{' '}
+                        <strong>{toPersianDigits(affectedExpensesCountForDelete)}</strong> ردیف
+                        هزینه ثبت‌شده در حال حاضر از این بازه درصد مشارکت استفاده می‌کنند. با حذف این
+                        بازه، هیچ هزینه‌ای حذف نمی‌شود اما سهم شرکا برای آن هزینه‌ها بر اساس
+                        بازه‌های باقی‌مانده مجدداً محاسبه خواهد شد.
+                      </p>
+                    ) : (
+                      <p>
+                        هیچ هزینه‌ای به این بازه وابسته نیست. آیا از حذف این بازه درصد مشارکت مطمئن
+                        هستید؟
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDeleteSharePeriod(pendingDeletePeriod.id);
+                        setConfirmDeleteSpId(null);
+                      }}
+                      className="px-3.5 py-1.5 font-semibold text-white bg-[#DC2626] hover:bg-red-700 rounded-lg cursor-pointer"
+                    >
+                      بله، بازه حذف شود
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteSpId(null)}
+                      className="px-3 py-1.5 text-slate-600 hover:text-slate-900 cursor-pointer"
+                    >
+                      انصراف
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </section>
         </div>

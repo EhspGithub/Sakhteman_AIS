@@ -17,7 +17,6 @@ import type {
   LandInfo,
   LandShareTransfer,
   Partner,
-  PartnerTransfer,
   ProjectDatabase,
   ProjectInfo,
   SharePeriod,
@@ -242,60 +241,6 @@ export default function App() {
     [commitDatabase]
   );
 
-  const handleAddPartnerTransfer = useCallback(
-    (transfer: PartnerTransfer) => {
-      commitDatabase(
-        (prev) => {
-          const fromName =
-            prev.partners.find((p) => p.id === transfer.fromPartnerId)?.name ??
-            transfer.fromPartnerId;
-          const toName =
-            prev.partners.find((p) => p.id === transfer.toPartnerId)?.name ?? transfer.toPartnerId;
-          return {
-            ...prev,
-            partnerTransfers: [...prev.partnerTransfers, transfer],
-            auditLogs: appendAudit(
-              prev,
-              'partner_transfer',
-              'create',
-              `ثبت انتقال وجه از «${fromName}» به «${toName}» به مبلغ ${formatToman(
-                transfer.amount,
-                { withUnit: true }
-              )}`,
-              undefined,
-              transfer
-            ),
-          };
-        },
-        'سند انتقال وجه بین شرکا ثبت شد.'
-      );
-    },
-    [commitDatabase]
-  );
-
-  const handleDeletePartnerTransfer = useCallback(
-    (id: string) => {
-      commitDatabase(
-        (prev) => {
-          const target = prev.partnerTransfers.find((t) => t.id === id);
-          return {
-            ...prev,
-            partnerTransfers: prev.partnerTransfers.filter((t) => t.id !== id),
-            auditLogs: appendAudit(
-              prev,
-              'partner_transfer',
-              'delete',
-              `حذف سند انتقال وجه به مبلغ ${formatToman(target?.amount ?? 0, { withUnit: true })}`,
-              target
-            ),
-          };
-        },
-        'سند انتقال وجه حذف شد.'
-      );
-    },
-    [commitDatabase]
-  );
-
   const handleUpdateProject = useCallback(
     (project: ProjectInfo) => {
       commitDatabase(
@@ -356,6 +301,34 @@ export default function App() {
           ),
         }),
         'معامله انتقال سهم زمین ثبت شد.'
+      );
+    },
+    [commitDatabase]
+  );
+
+  const handleUpdateLandTransfer = useCallback(
+    (updated: LandShareTransfer) => {
+      commitDatabase(
+        (prev) => {
+          const old = prev.landShareTransfers.find((t) => t.id === updated.id);
+          return {
+            ...prev,
+            landShareTransfers: prev.landShareTransfers.map((t) =>
+              t.id === updated.id ? updated : t
+            ),
+            auditLogs: appendAudit(
+              prev,
+              'land_transfer',
+              'update',
+              `ویرایش معامله انتقال سهم زمین (${formatToman(updated.agreedAmount, {
+                withUnit: true,
+              })})`,
+              old,
+              updated
+            ),
+          };
+        },
+        'معامله انتقال سهم زمین ویرایش شد و محاسبات به‌روزرسانی گردید.'
       );
     },
     [commitDatabase]
@@ -446,6 +419,55 @@ export default function App() {
           ),
         }),
         'بازه جدید درصد مشارکت ثبت شد.'
+      );
+    },
+    [commitDatabase]
+  );
+
+  const handleUpdateSharePeriod = useCallback(
+    (updated: SharePeriod) => {
+      commitDatabase(
+        (prev) => {
+          const old = prev.sharePeriods.find((sp) => sp.id === updated.id);
+          return {
+            ...prev,
+            sharePeriods: prev.sharePeriods.map((sp) => (sp.id === updated.id ? updated : sp)),
+            auditLogs: appendAudit(
+              prev,
+              'share_period',
+              'update',
+              `ویرایش بازه درصد مشارکت (تاریخ مؤثر: ${formatJalaliDisplay(updated.effectiveDate)})`,
+              old,
+              updated
+            ),
+          };
+        },
+        'بازه درصد مشارکت ویرایش شد و محاسبات به‌روزرسانی گردید.'
+      );
+    },
+    [commitDatabase]
+  );
+
+  const handleDeleteSharePeriod = useCallback(
+    (id: string) => {
+      commitDatabase(
+        (prev) => {
+          if (prev.sharePeriods.length <= 1) return prev;
+          const target = prev.sharePeriods.find((sp) => sp.id === id);
+          if (!target) return prev;
+          return {
+            ...prev,
+            sharePeriods: prev.sharePeriods.filter((sp) => sp.id !== id),
+            auditLogs: appendAudit(
+              prev,
+              'share_period',
+              'delete',
+              `حذف بازه درصد مشارکت با تاریخ مؤثر ${formatJalaliDisplay(target.effectiveDate)}`,
+              target
+            ),
+          };
+        },
+        'بازه درصد مشارکت حذف شد و محاسبات بر اساس بازه‌های باقی‌مانده به‌روزرسانی گردید.'
       );
     },
     [commitDatabase]
@@ -695,8 +717,6 @@ export default function App() {
               <DashboardReportsView
                 db={db}
                 fullReport={fullReport}
-                onAddPartnerTransfer={handleAddPartnerTransfer}
-                onDeletePartnerTransfer={handleDeletePartnerTransfer}
                 onMarkCheckPaid={handleMarkCheckPaid}
                 onTriggerPrint={handleTriggerPrint}
               />
@@ -719,10 +739,13 @@ export default function App() {
                 onUpdateProject={handleUpdateProject}
                 onUpdateLand={handleUpdateLand}
                 onAddLandTransfer={handleAddLandTransfer}
+                onUpdateLandTransfer={handleUpdateLandTransfer}
                 onDeleteLandTransfer={handleDeleteLandTransfer}
                 onAddPartner={handleAddPartner}
                 onUpdatePartner={handleUpdatePartner}
                 onAddSharePeriod={handleAddSharePeriod}
+                onUpdateSharePeriod={handleUpdateSharePeriod}
+                onDeleteSharePeriod={handleDeleteSharePeriod}
                 onAddCategory={handleAddCategory}
                 onUpdateCategory={handleUpdateCategory}
                 onRestoreBackup={handleRestoreBackup}

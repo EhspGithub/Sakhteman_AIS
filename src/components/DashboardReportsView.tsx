@@ -1,12 +1,10 @@
 import { useMemo, useState } from 'react';
 import {
-  ArrowLeftRight,
   Calendar,
   CheckCircle2,
   Clock,
   FileSpreadsheet,
   Printer,
-  Trash2,
   TrendingUp,
 } from 'lucide-react';
 import {
@@ -24,27 +22,18 @@ import {
 } from 'recharts';
 import type {
   Expense,
-  PartnerTransfer,
-  PaymentMethod,
   ProjectDatabase,
   ProjectFinancialReport,
-  TransferPurpose,
 } from '../types/models';
 import { calculateProjectFinancials } from '../engine/accounting';
 import {
   formatPercentFromBp,
   formatToman,
-  formatTomanEditable,
-  generateId,
-  parseTomanInput,
-  PAYMENT_METHOD_LABELS,
   PAYMENT_STATUS_LABELS,
-  TRANSFER_PURPOSE_LABELS,
 } from '../utils/format';
 import {
   compareJalaliDates,
   formatJalaliDisplay,
-  getTodayJalali,
   normalizeJalaliDate,
   toPersianDigits,
 } from '../utils/jalali';
@@ -54,11 +43,8 @@ import type { PrintReportConfig } from './PrintReportView';
 interface DashboardReportsViewProps {
   db: ProjectDatabase;
   fullReport: ProjectFinancialReport;
-  onAddPartnerTransfer: (transfer: PartnerTransfer) => void;
-  onDeletePartnerTransfer: (id: string) => void;
   onMarkCheckPaid: (expenseId: string) => void;
   onTriggerPrint: (config: PrintReportConfig) => void;
-  showTransferFormSignal?: number;
 }
 
 type ReportSubTab = 'overview' | 'date_range' | 'categories' | 'partners_perf';
@@ -76,11 +62,26 @@ const CHART_COLORS = [
   '#65A30D',
 ];
 
+function formatChartAxisToman(value: number): string {
+  const abs = Math.abs(value);
+  if (abs >= 1_000_000_000) {
+    const num = Math.round((value / 1_000_000_000) * 10) / 10;
+    return `${toPersianDigits(num)} میلیارد`;
+  }
+  if (abs >= 1_000_000) {
+    const num = Math.round(value / 1_000_000);
+    return `${toPersianDigits(num)} میلیون`;
+  }
+  if (abs >= 1_000) {
+    const num = Math.round(value / 1_000);
+    return `${toPersianDigits(num)} هزار`;
+  }
+  return toPersianDigits(value);
+}
+
 export function DashboardReportsView({
   db,
   fullReport,
-  onAddPartnerTransfer,
-  onDeletePartnerTransfer,
   onMarkCheckPaid,
   onTriggerPrint,
 }: DashboardReportsViewProps) {
@@ -96,24 +97,22 @@ export function DashboardReportsView({
   const [printOrientation, setPrintOrientation] = useState<'portrait' | 'landscape'>('landscape');
   const [printDetail, setPrintDetail] = useState<'summary' | 'detailed'>('detailed');
 
-  // Partner transfer inline entry state
-  const activePartners = useMemo(() => db.partners.filter((p) => p.active), [db.partners]);
-  const [transferDate, setTransferDate] = useState(getTodayJalali());
-  const [transferFrom, setTransferFrom] = useState(activePartners[1]?.id ?? db.partners[0]?.id ?? '');
-  const [transferTo, setTransferTo] = useState(activePartners[0]?.id ?? db.partners[1]?.id ?? '');
-  const [transferAmountText, setTransferAmountText] = useState('');
-  const [transferPurpose, setTransferPurpose] = useState<TransferPurpose>('construction');
-  const [transferMethod, setTransferMethod] = useState<PaymentMethod>('transfer');
-  const [transferRef, setTransferRef] = useState('');
-  const [transferNotes, setTransferNotes] = useState('');
-  const [transferError, setTransferError] = useState('');
-  const [confirmDeleteTransferId, setConfirmDeleteTransferId] = useState<string | null>(null);
-
   const partnerMap = useMemo(() => new Map(db.partners.map((p) => [p.id, p.name])), [db.partners]);
   const categoryMap = useMemo(
     () => new Map(db.categories.map((c) => [c.id, c.name])),
     [db.categories]
   );
+
+  // Payment count per partner (paid construction expenses)
+  const partnerPaymentCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const exp of db.expenses) {
+      if (exp.paymentStatus === 'paid') {
+        counts.set(exp.payerPartnerId, (counts.get(exp.payerPartnerId) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [db.expenses]);
 
   // Date-filtered report computation
   const dateRangeValid = useMemo(() => {
@@ -139,70 +138,6 @@ export function DashboardReportsView({
       })
       .sort((a, b) => compareJalaliDates(b.date, a.date));
   }, [db.expenses, dateRangeValid]);
-
-  const handlePrefillSettlement = (
-    fromPartnerId: string,
-    toPartnerId: string,
-    amount: number,
-    purpose: TransferPurpose
-  ) => {
-    setTransferDate(getTodayJalali());
-    setTransferFrom(fromPartnerId);
-    setTransferTo(toPartnerId);
-    setTransferAmountText(formatTomanEditable(amount));
-    setTransferPurpose(purpose);
-    setTransferNotes(
-      purpose === 'land'
-        ? 'تسویه مانده سهم زمین بین شرکا'
-        : purpose === 'construction'
-          ? 'تسویه مانده هزینه‌های ساخت بین شرکا'
-          : 'تسویه نهایی تجمیعی بین شرکا'
-    );
-    setTransferError('');
-    const el = document.getElementById('partner-transfer-section');
-    el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  };
-
-  const handleSubmitTransfer = (e: React.FormEvent) => {
-    e.preventDefault();
-    setTransferError('');
-    const normDate = normalizeJalaliDate(transferDate);
-    const amount = parseTomanInput(transferAmountText);
-
-    if (!normDate) {
-      setTransferError('تاریخ شمسی معتبر نیست (مثال: 1404/03/20).');
-      return;
-    }
-    if (!transferFrom || !transferTo) {
-      setTransferError('شریک پرداخت‌کننده و دریافت‌کننده را انتخاب کنید.');
-      return;
-    }
-    if (transferFrom === transferTo) {
-      setTransferError('پرداخت‌کننده و دریافت‌کننده نمی‌توانند یکسان باشند.');
-      return;
-    }
-    if (amount <= 0) {
-      setTransferError('مبلغ انتقال باید عدد صحیح بزرگ‌تر از صفر باشد.');
-      return;
-    }
-
-    onAddPartnerTransfer({
-      id: generateId('pt'),
-      date: normDate,
-      fromPartnerId: transferFrom,
-      toPartnerId: transferTo,
-      amount,
-      purpose: transferPurpose,
-      paymentMethod: transferMethod,
-      referenceNumber: transferRef.trim(),
-      notes: transferNotes.trim(),
-      createdAt: new Date().toISOString(),
-    });
-
-    setTransferAmountText('');
-    setTransferRef('');
-    setTransferNotes('');
-  };
 
   const currentPeriodLabel = useMemo(() => {
     if (activeSubTab === 'date_range' && (dateRangeValid.from || dateRangeValid.to)) {
@@ -371,15 +306,15 @@ export function DashboardReportsView({
         </div>
       </div>
 
-      {/* KPI Strip (Always visible as executive baseline) */}
+      {/* KPI Strip (Distinct Soft Pastel Tints for Visual Clarity) */}
       <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">ارزش کل توافق‌شده زمین</div>
+        <div className="bg-sky-50/75 border border-sky-200/80 rounded-xl p-4">
+          <div className="text-xs font-medium text-sky-900/80">ارزش کل توافق‌شده زمین</div>
           <div className="text-xl font-bold text-[#0F2942] tabular-nums mt-1.5">
             {formatToman(fullReport.totalLandAgreedValue)}
-            <span className="text-xs font-normal text-slate-500 mr-1">تومان</span>
+            <span className="text-xs font-normal text-slate-600 mr-1">تومان</span>
           </div>
-          <div className="text-[11px] text-slate-500 mt-2 flex items-center gap-1.5 tabular-nums">
+          <div className="text-[11px] text-slate-600 mt-2 flex items-center gap-1.5 tabular-nums">
             <span>پرداخت به فروشنده: {formatToman(fullReport.totalLandExternalPaid)}</span>
             {fullReport.totalLandExternalRemaining > 0 && (
               <>
@@ -392,43 +327,43 @@ export function DashboardReportsView({
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">مجموع هزینه‌های ساخت (پرداخت‌شده)</div>
+        <div className="bg-teal-50/75 border border-teal-200/80 rounded-xl p-4">
+          <div className="text-xs font-medium text-teal-900/80">مجموع هزینه‌های ساخت (پرداخت‌شده)</div>
           <div className="text-xl font-bold text-[#0F2942] tabular-nums mt-1.5">
             {formatToman(fullReport.totalConstructionPaid)}
-            <span className="text-xs font-normal text-slate-500 mr-1">تومان</span>
+            <span className="text-xs font-normal text-slate-600 mr-1">تومان</span>
           </div>
-          <div className="text-[11px] text-slate-500 mt-2 flex items-center gap-1.5 tabular-nums">
+          <div className="text-[11px] text-slate-600 mt-2 flex items-center gap-1.5 tabular-nums">
             <span>کل ثبت‌شده: {formatToman(fullReport.totalConstructionAll)}</span>
             <span aria-hidden="true">·</span>
             <span>{toPersianDigits(db.expenses.length)} ردیف</span>
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">بدهی به فروشندگان و چک‌های در جریان</div>
+        <div className="bg-amber-50/75 border border-amber-200/80 rounded-xl p-4">
+          <div className="text-xs font-medium text-amber-900/80">بدهی به فروشندگان و چک‌های در جریان</div>
           <div
             className={`text-xl font-bold tabular-nums mt-1.5 ${
               fullReport.totalConstructionUnpaid > 0 ? 'text-[#DC2626]' : 'text-[#16A34A]'
             }`}
           >
             {formatToman(fullReport.totalConstructionUnpaid)}
-            <span className="text-xs font-normal text-slate-500 mr-1">تومان</span>
+            <span className="text-xs font-normal text-slate-600 mr-1">تومان</span>
           </div>
-          <div className="text-[11px] text-slate-500 mt-2 tabular-nums">
+          <div className="text-[11px] text-slate-600 mt-2 tabular-nums">
             {fullReport.pendingChecks.length > 0
               ? `شامل ${toPersianDigits(fullReport.pendingChecks.length)} فقره چک به مبلغ ${formatToman(fullReport.totalChecksPending)}`
               : 'بدون هزینه پرداخت‌نشده یا چک باز'}
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">مانده قابل تسویه بین شرکا</div>
+        <div className="bg-indigo-50/75 border border-indigo-200/80 rounded-xl p-4">
+          <div className="text-xs font-medium text-indigo-900/80">مانده حساب شرکا</div>
           <div className="text-xl font-bold text-[#0D9488] tabular-nums mt-1.5">
             {formatToman(fullReport.totalCreditsSum)}
-            <span className="text-xs font-normal text-slate-500 mr-1">تومان</span>
+            <span className="text-xs font-normal text-slate-600 mr-1">تومان</span>
           </div>
-          <div className="text-[11px] text-slate-500 mt-2 flex items-center gap-1.5 tabular-nums">
+          <div className="text-[11px] text-slate-600 mt-2 flex items-center gap-1.5 tabular-nums">
             <span>
               {fullReport.netSettlements.length === 0
                 ? 'حساب شرکا متعادل است'
@@ -544,57 +479,44 @@ export function DashboardReportsView({
                 {fullReport.netSettlements.map((s) => (
                   <div
                     key={`${s.fromPartnerId}_${s.toPartnerId}`}
-                    className="flex flex-wrap items-center justify-between gap-4 p-4 rounded-lg bg-[#F8FAFC] border border-slate-200"
+                    className="p-4 rounded-lg bg-[#F8FAFC] border border-slate-200 space-y-1.5"
                   >
-                    <div className="space-y-1">
-                      <div className="text-sm text-[#0F172A]">
-                        <span className="font-bold text-[#DC2626]">
-                          {partnerMap.get(s.fromPartnerId) ?? s.fromPartnerId}
-                        </span>
-                        <span className="mx-2 text-slate-500">باید مبلغ</span>
-                        <span className="font-bold text-base text-[#0F2942] tabular-nums">
-                          {formatToman(s.amount, { withUnit: true })}
-                        </span>
-                        <span className="mx-2 text-slate-500">به</span>
-                        <span className="font-bold text-[#16A34A]">
-                          {partnerMap.get(s.toPartnerId) ?? s.toPartnerId}
-                        </span>
-                        <span className="mr-1 text-slate-500">پرداخت کند.</span>
-                      </div>
-                      <div className="text-xs text-slate-500 flex flex-wrap items-center gap-2 tabular-nums">
-                        {fullReport.landSettlements
-                          .filter(
-                            (ls) =>
-                              ls.fromPartnerId === s.fromPartnerId && ls.toPartnerId === s.toPartnerId
-                          )
-                          .map((ls) => (
-                            <span key="land">
-                              بابت زمین: {formatToman(ls.amount, { withUnit: true })}
-                            </span>
-                          ))}
-                        {fullReport.constructionSettlements
-                          .filter(
-                            (cs) =>
-                              cs.fromPartnerId === s.fromPartnerId && cs.toPartnerId === s.toPartnerId
-                          )
-                          .map((cs) => (
-                            <span key="build">
-                              بابت ساخت: {formatToman(cs.amount, { withUnit: true })}
-                            </span>
-                          ))}
-                      </div>
+                    <p className="text-sm leading-relaxed text-[#0F172A]" dir="rtl">
+                      <bdi className="font-bold text-[#DC2626]">
+                        {partnerMap.get(s.fromPartnerId) ?? s.fromPartnerId}
+                      </bdi>
+                      {' باید مبلغ '}
+                      <bdi className="font-bold tabular-nums">
+                        {formatToman(s.amount, { withUnit: true })}
+                      </bdi>
+                      {' به '}
+                      <bdi className="font-semibold">
+                        {partnerMap.get(s.toPartnerId) ?? s.toPartnerId}
+                      </bdi>
+                      {' پرداخت کند.'}
+                    </p>
+                    <div className="text-xs text-slate-500 flex flex-wrap items-center gap-3 tabular-nums">
+                      {fullReport.landSettlements
+                        .filter(
+                          (ls) =>
+                            ls.fromPartnerId === s.fromPartnerId && ls.toPartnerId === s.toPartnerId
+                        )
+                        .map((ls) => (
+                          <span key="land">
+                            بابت زمین: {formatToman(ls.amount, { withUnit: true })}
+                          </span>
+                        ))}
+                      {fullReport.constructionSettlements
+                        .filter(
+                          (cs) =>
+                            cs.fromPartnerId === s.fromPartnerId && cs.toPartnerId === s.toPartnerId
+                        )
+                        .map((cs) => (
+                          <span key="build">
+                            بابت ساخت: {formatToman(cs.amount, { withUnit: true })}
+                          </span>
+                        ))}
                     </div>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handlePrefillSettlement(s.fromPartnerId, s.toPartnerId, s.amount, 'general')
-                      }
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#0D9488] hover:bg-[#0F766E] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <ArrowLeftRight className="w-3.5 h-3.5" />
-                      ثبت سند تسویه
-                    </button>
                   </div>
                 ))}
               </div>
@@ -624,11 +546,15 @@ export function DashboardReportsView({
                           <span className="text-xs font-normal text-slate-400 mr-2">(غیرفعال)</span>
                         )}
                       </h3>
-                      <div className="text-xs text-slate-500 mt-1 flex items-center gap-2 tabular-nums">
+                      <div className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-2 tabular-nums">
                         <span>سهم ساخت فعلی: {formatPercentFromBp(p.currentShareBasisPoints)}</span>
                         <span aria-hidden="true">·</span>
                         <span>
                           مالکیت زمین: {formatPercentFromBp(p.currentLandOwnershipBasisPoints)}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          تعداد پرداخت‌ها: {toPersianDigits(partnerPaymentCounts.get(p.partnerId) ?? 0)} مورد
                         </span>
                       </div>
                     </div>
@@ -781,226 +707,6 @@ export function DashboardReportsView({
                 </div>
               ))}
             </div>
-          </section>
-
-          {/* Partner-to-Partner Transfers Section */}
-          <section
-            id="partner-transfer-section"
-            className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
-              <div>
-                <h2 className="text-base font-bold text-[#0F2942]">
-                  ثبت و سابقه انتقال وجه و تسویه بین شرکا
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  مبالغ ثبت‌شده در این بخش صرفاً مانده بدهی بین شرکا را تسویه می‌کنند و هرگز در مجموع هزینه‌های ساخت محاسبه نمی‌شوند.
-                </p>
-              </div>
-              <span className="text-xs font-semibold text-[#0F2942] tabular-nums">
-                جمع انتقال‌ها: {formatToman(fullReport.totalPartnerTransfersAll, { withUnit: true })}
-              </span>
-            </div>
-
-            {/* Inline Fast Transfer Entry Row */}
-            <form
-              onSubmit={handleSubmitTransfer}
-              className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-8 gap-2.5 bg-[#F8FAFC] p-3.5 rounded-lg border border-slate-200"
-            >
-              <div>
-                <label className="block text-[11px] text-slate-600 mb-1">تاریخ شمسی</label>
-                <input
-                  type="text"
-                  value={transferDate}
-                  onChange={(e) => setTransferDate(e.target.value)}
-                  placeholder="1404/03/20"
-                  dir="ltr"
-                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0D9488] tabular-nums text-left"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] text-slate-600 mb-1">پرداخت‌کننده (از)</label>
-                <select
-                  value={transferFrom}
-                  onChange={(e) => setTransferFrom(e.target.value)}
-                  className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0D9488]"
-                >
-                  {db.partners.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-[11px] text-slate-600 mb-1">دریافت‌کننده (به)</label>
-                <select
-                  value={transferTo}
-                  onChange={(e) => setTransferTo(e.target.value)}
-                  className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0D9488]"
-                >
-                  {db.partners.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-[11px] text-slate-600 mb-1">مبلغ (تومان)</label>
-                <input
-                  type="text"
-                  value={transferAmountText}
-                  onChange={(e) => {
-                    const num = parseTomanInput(e.target.value);
-                    setTransferAmountText(num ? formatTomanEditable(num) : '');
-                  }}
-                  placeholder="مثلاً 300,000,000"
-                  dir="ltr"
-                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0D9488] tabular-nums text-left font-medium"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] text-slate-600 mb-1">بابت</label>
-                <select
-                  value={transferPurpose}
-                  onChange={(e) => setTransferPurpose(e.target.value as TransferPurpose)}
-                  className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0D9488]"
-                >
-                  <option value="land">بابت سهم زمین</option>
-                  <option value="construction">بابت هزینه‌های ساخت</option>
-                  <option value="general">تسویه کلی پروژه</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-[11px] text-slate-600 mb-1">روش پرداخت</label>
-                <select
-                  value={transferMethod}
-                  onChange={(e) => setTransferMethod(e.target.value as PaymentMethod)}
-                  className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0D9488]"
-                >
-                  {Object.entries(PAYMENT_METHOD_LABELS).map(([k, label]) => (
-                    <option key={k} value={k}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-[11px] text-slate-600 mb-1">پیگیری / توضیحات</label>
-                <input
-                  type="text"
-                  value={transferNotes}
-                  onChange={(e) => setTransferNotes(e.target.value)}
-                  placeholder="شماره شبا یا شرح"
-                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0D9488]"
-                />
-              </div>
-
-              <div className="flex items-end">
-                <button
-                  type="submit"
-                  className="w-full py-1.5 px-3 text-xs font-semibold text-white bg-[#0F2942] hover:bg-[#173A5C] rounded-md transition-colors cursor-pointer"
-                >
-                  ثبت انتقال وجه
-                </button>
-              </div>
-
-              {transferError && (
-                <div className="col-span-full text-xs text-[#DC2626] font-medium">
-                  {transferError}
-                </div>
-              )}
-            </form>
-
-            {/* Partner Transfers List */}
-            {db.partnerTransfers.length === 0 ? (
-              <div className="text-xs text-slate-500 py-4 text-center">
-                هنوز انتقال وجهی بین شرکا ثبت نشده است.
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-200 text-slate-500">
-                      <th className="py-2 px-2 text-right font-medium">ردیف</th>
-                      <th className="py-2 px-2 text-right font-medium">تاریخ</th>
-                      <th className="py-2 px-2 text-right font-medium">پرداخت‌کننده</th>
-                      <th className="py-2 px-2 text-right font-medium">دریافت‌کننده</th>
-                      <th className="py-2 px-2 text-right font-medium">بابت</th>
-                      <th className="py-2 px-2 text-right font-medium">مبلغ (تومان)</th>
-                      <th className="py-2 px-2 text-right font-medium">روش و توضیحات</th>
-                      <th className="py-2 px-2 text-left font-medium">حذف</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 tabular-nums">
-                    {[...db.partnerTransfers]
-                      .sort((a, b) => compareJalaliDates(b.date, a.date))
-                      .map((tr, idx) => (
-                        <tr key={tr.id} className="hover:bg-slate-50/70">
-                          <td className="py-2.5 px-2 text-slate-500">{toPersianDigits(idx + 1)}</td>
-                          <td className="py-2.5 px-2">{formatJalaliDisplay(tr.date)}</td>
-                          <td className="py-2.5 px-2 font-medium text-[#0F172A]">
-                            {partnerMap.get(tr.fromPartnerId) ?? tr.fromPartnerId}
-                          </td>
-                          <td className="py-2.5 px-2 font-medium text-[#0F172A]">
-                            {partnerMap.get(tr.toPartnerId) ?? tr.toPartnerId}
-                          </td>
-                          <td className="py-2.5 px-2 text-slate-600">
-                            {TRANSFER_PURPOSE_LABELS[tr.purpose]}
-                          </td>
-                          <td className="py-2.5 px-2 font-bold text-[#0F2942]">
-                            {formatToman(tr.amount)}
-                          </td>
-                          <td className="py-2.5 px-2 text-slate-600">
-                            {PAYMENT_METHOD_LABELS[tr.paymentMethod]}
-                            {tr.referenceNumber ? ` · ${tr.referenceNumber}` : ''}
-                            {tr.notes ? ` · ${tr.notes}` : ''}
-                          </td>
-                          <td className="py-2.5 px-2 text-left">
-                            {confirmDeleteTransferId === tr.id ? (
-                              <div className="inline-flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    onDeletePartnerTransfer(tr.id);
-                                    setConfirmDeleteTransferId(null);
-                                  }}
-                                  className="px-2 py-0.5 text-[11px] font-semibold text-white bg-[#DC2626] rounded cursor-pointer"
-                                >
-                                  تأیید حذف
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteTransferId(null)}
-                                  className="px-2 py-0.5 text-[11px] text-slate-600 hover:text-slate-900 cursor-pointer"
-                                >
-                                  لغو
-                                </button>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteTransferId(tr.id)}
-                                title="حذف سند انتقال"
-                                className="p-1 text-slate-400 hover:text-[#DC2626] transition-colors cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
           </section>
         </div>
       )}
@@ -1251,34 +957,42 @@ export function DashboardReportsView({
             </div>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              <div className="lg:col-span-6 h-80 w-full" dir="ltr">
+              <div className="lg:col-span-6 h-84 w-full" dir="ltr">
                 <ResponsiveContainer width="100%" height="100%">
                   {chartMode === 'bar' ? (
                     <BarChart
                       data={fullReport.categorySummaries}
-                      margin={{ top: 10, right: 20, left: 20, bottom: 30 }}
+                      margin={{ top: 14, right: 16, left: 24, bottom: 42 }}
                     >
-                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
                       <XAxis
                         dataKey="categoryName"
-                        tick={{ fontSize: 11, fill: '#334155' }}
+                        tick={{ fontSize: 11, fill: '#334155', fontFamily: 'Vazirmatn, Tahoma, sans-serif' }}
                         interval={0}
-                        angle={-20}
+                        angle={-22}
                         textAnchor="end"
+                        height={52}
                       />
                       <YAxis
-                        tick={{ fontSize: 11, fill: '#475569' }}
-                        tickFormatter={(v: number) =>
-                          v >= 1_000_000 ? `${Math.round(v / 1_000_000)}M` : String(v)
-                        }
+                        width={68}
+                        tick={{ fontSize: 11, fill: '#475569', fontFamily: 'Vazirmatn, Tahoma, sans-serif' }}
+                        tickFormatter={formatChartAxisToman}
                       />
                       <Tooltip
+                        contentStyle={{
+                          borderRadius: '10px',
+                          borderColor: '#CBD5E1',
+                          fontSize: '12px',
+                          direction: 'rtl',
+                          textAlign: 'right',
+                          fontFamily: 'Vazirmatn, Tahoma, sans-serif',
+                        }}
                         formatter={(value: unknown) => [
                           formatToman(Number(value ?? 0), { withUnit: true }),
                           'مبلغ کل',
                         ]}
                       />
-                      <Bar dataKey="totalAmount" radius={[4, 4, 0, 0]}>
+                      <Bar dataKey="totalAmount" radius={[6, 6, 0, 0]} maxBarSize={54}>
                         {fullReport.categorySummaries.map((entry, idx) => (
                           <Cell
                             key={entry.categoryId}
@@ -1294,10 +1008,16 @@ export function DashboardReportsView({
                         dataKey="totalAmount"
                         nameKey="categoryName"
                         cx="50%"
-                        cy="50%"
-                        outerRadius={110}
+                        cy="46%"
+                        outerRadius={106}
                         innerRadius={52}
                         paddingAngle={2}
+                        label={({ percent }: { percent?: number }) =>
+                          percent && percent >= 0.05
+                            ? `${toPersianDigits(Math.round(percent * 100))}٪`
+                            : ''
+                        }
+                        labelLine={false}
                       >
                         {fullReport.categorySummaries.map((entry, idx) => (
                           <Cell
@@ -1307,11 +1027,26 @@ export function DashboardReportsView({
                         ))}
                       </Pie>
                       <Tooltip
+                        contentStyle={{
+                          borderRadius: '10px',
+                          borderColor: '#CBD5E1',
+                          fontSize: '12px',
+                          direction: 'rtl',
+                          textAlign: 'right',
+                          fontFamily: 'Vazirmatn, Tahoma, sans-serif',
+                        }}
                         formatter={(value: unknown) =>
                           formatToman(Number(value ?? 0), { withUnit: true })
                         }
                       />
-                      <Legend />
+                      <Legend
+                        wrapperStyle={{
+                          fontSize: '11px',
+                          fontFamily: 'Vazirmatn, Tahoma, sans-serif',
+                          direction: 'rtl',
+                          paddingTop: '8px',
+                        }}
+                      />
                     </PieChart>
                   )}
                 </ResponsiveContainer>
@@ -1389,29 +1124,46 @@ export function DashboardReportsView({
             </p>
           </div>
 
-          <div className="h-72 w-full" dir="ltr">
+          <div className="h-76 w-full" dir="ltr">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart
                 data={partnerPerfChartData}
-                margin={{ top: 10, right: 20, left: 20, bottom: 10 }}
+                margin={{ top: 14, right: 20, left: 24, bottom: 12 }}
               >
-                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                <XAxis dataKey="name" tick={{ fontSize: 12, fill: '#0F2942' }} />
+                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                <XAxis
+                  dataKey="name"
+                  tick={{ fontSize: 12, fill: '#0F2942', fontFamily: 'Vazirmatn, Tahoma, sans-serif' }}
+                />
                 <YAxis
-                  tick={{ fontSize: 11, fill: '#475569' }}
-                  tickFormatter={(v: number) =>
-                    v >= 1_000_000 ? `${Math.round(v / 1_000_000)}M` : String(v)
-                  }
+                  width={68}
+                  tick={{ fontSize: 11, fill: '#475569', fontFamily: 'Vazirmatn, Tahoma, sans-serif' }}
+                  tickFormatter={formatChartAxisToman}
                 />
                 <Tooltip
+                  contentStyle={{
+                    borderRadius: '10px',
+                    borderColor: '#CBD5E1',
+                    fontSize: '12px',
+                    direction: 'rtl',
+                    textAlign: 'right',
+                    fontFamily: 'Vazirmatn, Tahoma, sans-serif',
+                  }}
                   formatter={(value: unknown, name: unknown) => [
                     formatToman(Number(value ?? 0), { withUnit: true }),
                     String(name ?? '').replace(/_/g, ' '),
                   ]}
                 />
-                <Legend formatter={(value: string) => value.replace(/_/g, ' ')} />
-                <Bar dataKey="سهم_تعهد_ساخت" fill="#94A3B8" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="پرداخت_واقعی_ساخت" fill="#0F2942" radius={[4, 4, 0, 0]} />
+                <Legend
+                  wrapperStyle={{
+                    fontSize: '12px',
+                    fontFamily: 'Vazirmatn, Tahoma, sans-serif',
+                    direction: 'rtl',
+                  }}
+                  formatter={(value: string) => value.replace(/_/g, ' ')}
+                />
+                <Bar dataKey="سهم_تعهد_ساخت" fill="#94A3B8" radius={[6, 6, 0, 0]} maxBarSize={56} />
+                <Bar dataKey="پرداخت_واقعی_ساخت" fill="#0F2942" radius={[6, 6, 0, 0]} maxBarSize={56} />
               </BarChart>
             </ResponsiveContainer>
           </div>

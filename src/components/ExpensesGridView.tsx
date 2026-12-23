@@ -1,8 +1,10 @@
 import { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  CheckCircle2,
   ClipboardPaste,
   FileSpreadsheet,
   Plus,
@@ -15,7 +17,6 @@ import type {
   PaymentMethod,
   PaymentStatus,
   ProjectDatabase,
-  SettlementTag,
 } from '../types/models';
 import { validateExpense } from '../engine/accounting';
 import {
@@ -32,6 +33,7 @@ import {
   toPersianDigits,
 } from '../utils/jalali';
 import { exportExpensesToExcel } from '../utils/excelExport';
+import { parseExcelExpensesTsv } from '../utils/excelImport';
 
 interface ExpensesGridViewProps {
   db: ProjectDatabase;
@@ -52,10 +54,7 @@ interface DraftExpenseRow {
   payerPartnerId: string;
   payee: string;
   paymentMethod: PaymentMethod;
-  checkNumber: string;
-  checkDueDate: string;
   paymentStatus: PaymentStatus;
-  settlementTag: SettlementTag;
   notes: string;
 }
 
@@ -96,9 +95,12 @@ export function ExpensesGridView({
   // Excel multi-row paste inline panel (no modal popup)
   const [showPasteBar, setShowPasteBar] = useState(false);
   const [pasteText, setPasteText] = useState('');
-  const [pasteFeedback, setPasteFeedback] = useState('');
+  const [pasteFeedback, setPasteFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
-  // Quick-add inline bottom row state
+  // Quick-add inline bottom row state (default: transfer + paid)
   const createEmptyDraft = (): DraftExpenseRow => ({
     date: getTodayJalali(),
     title: '',
@@ -107,16 +109,19 @@ export function ExpensesGridView({
     payerPartnerId: activePartners[0]?.id ?? db.partners[0]?.id ?? '',
     payee: '',
     paymentMethod: 'transfer',
-    checkNumber: '',
-    checkDueDate: '',
     paymentStatus: 'paid',
-    settlementTag: 'unsettled',
     notes: '',
   });
 
   const [draft, setDraft] = useState<DraftExpenseRow>(createEmptyDraft);
   const [draftError, setDraftError] = useState('');
   const quickTitleRef = useRef<HTMLInputElement | null>(null);
+
+  // Live preview of pasted Excel TSV lines
+  const pastePreview = useMemo(() => {
+    if (!pasteText.trim()) return null;
+    return parseExcelExpensesTsv(pasteText, db);
+  }, [pasteText, db]);
 
   // Filtered and sorted rows
   const visibleExpenses = useMemo(() => {
@@ -210,17 +215,13 @@ export function ExpensesGridView({
     );
   };
 
-  // Inline cell update with automatic persistence
+  // Inline cell update with automatic persistence (preserves hidden/legacy fields)
   const handleCellPatch = (expense: Expense, patch: Partial<Expense>) => {
     const next: Expense = {
       ...expense,
       ...patch,
       updatedAt: new Date().toISOString(),
     };
-    if (patch.paymentMethod && patch.paymentMethod !== 'check') {
-      next.checkNumber = '';
-      next.checkDueDate = '';
-    }
     onUpdateExpense(next);
   };
 
@@ -229,8 +230,6 @@ export function ExpensesGridView({
     setDraftError('');
     const normDate = normalizeJalaliDate(draft.date);
     const amount = parseTomanInput(draft.amountText);
-    const normDue =
-      draft.paymentMethod === 'check' ? normalizeJalaliDate(draft.checkDueDate) ?? '' : '';
 
     const candidate: Expense = {
       id: generateId('exp'),
@@ -241,10 +240,10 @@ export function ExpensesGridView({
       payerPartnerId: draft.payerPartnerId || activePartners[0]?.id || '',
       payee: draft.payee.trim(),
       paymentMethod: draft.paymentMethod,
-      checkNumber: draft.paymentMethod === 'check' ? draft.checkNumber.trim() : '',
-      checkDueDate: normDue,
+      checkNumber: '',
+      checkDueDate: '',
       paymentStatus: draft.paymentStatus,
-      settlementTag: draft.settlementTag,
+      settlementTag: 'unsettled',
       notes: draft.notes.trim(),
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -273,123 +272,34 @@ export function ExpensesGridView({
     }
   };
 
-  // Parse pasted Excel TSV rows into structured Expense records
-  const parseExcelTsvAndImport = (rawText: string) => {
-    const lines = rawText
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    if (lines.length === 0) {
-      setPasteFeedback('متنی برای ورود یافت نشد.');
+  // Import validated Excel TSV rows safely without affecting existing records
+  const handleConfirmExcelImport = () => {
+    if (!pasteText.trim()) {
+      setPasteFeedback({ type: 'error', text: 'لطفاً ابتدا ردیف‌های اکسل را در کادر بالا بچسبانید.' });
       return;
     }
 
-    const defaultCatId = activeCategories[0]?.id ?? db.categories[0]?.id ?? '';
-    const defaultPartnerId = activePartners[0]?.id ?? db.partners[0]?.id ?? '';
-    const today = getTodayJalali();
-    const nowIso = new Date().toISOString();
-
-    const imported: Expense[] = [];
-    let skipped = 0;
-
-    for (const line of lines) {
-      const cols = line.split('\t').map((c) => c.trim());
-      if (cols.length < 2) {
-        skipped += 1;
-        continue;
-      }
-
-      // Skip header row if pasted from Excel export
-      if (cols[0].includes('تاریخ') || cols[1].includes('عنوان')) {
-        continue;
-      }
-
-      // Support column order: [تاریخ, عنوان, دسته, مبلغ, پرداخت‌کننده, پرداخت‌شونده, روش, شماره چک, سررسید, وضعیت پرداخت, توضیحات]
-      // Or compact: [عنوان, مبلغ]
-      let dateStr = today;
-      let title = '';
-      let catText = '';
-      let amount = 0;
-      let payerText = '';
-      let payee = '';
-      let methodText = '';
-      let checkNum = '';
-      let dueStr = '';
-      let statusText = '';
-      let notes = '';
-
-      if (normalizeJalaliDate(cols[0])) {
-        dateStr = normalizeJalaliDate(cols[0])!;
-        title = cols[1] ?? '';
-        catText = cols[2] ?? '';
-        amount = parseTomanInput(cols[3] ?? '0');
-        payerText = cols[4] ?? '';
-        payee = cols[5] ?? '';
-        methodText = cols[6] ?? '';
-        checkNum = cols[7] ?? '';
-        dueStr = normalizeJalaliDate(cols[8] ?? '') ?? '';
-        statusText = cols[9] ?? '';
-        notes = cols[10] ?? '';
-      } else {
-        title = cols[0] ?? '';
-        amount = parseTomanInput(cols[1] ?? '0');
-        catText = cols[2] ?? '';
-        payerText = cols[3] ?? '';
-        payee = cols[4] ?? '';
-        notes = cols[5] ?? '';
-      }
-
-      if (!title || amount <= 0) {
-        skipped += 1;
-        continue;
-      }
-
-      const matchedCategory =
-        db.categories.find((c) => c.name === catText) ??
-        db.categories.find((c) => catText && c.name.includes(catText));
-      const matchedPartner =
-        db.partners.find((p) => p.name === payerText) ??
-        db.partners.find((p) => payerText && p.name.includes(payerText));
-
-      let paymentMethod: PaymentMethod = 'transfer';
-      if (methodText.includes('نقد')) paymentMethod = 'cash';
-      else if (methodText.includes('کارت')) paymentMethod = 'card';
-      else if (methodText.includes('چک')) paymentMethod = 'check';
-      else if (methodText.includes('سایر')) paymentMethod = 'other';
-
-      const paymentStatus: PaymentStatus = statusText.includes('نشده') ? 'unpaid' : 'paid';
-
-      imported.push({
-        id: generateId('exp'),
-        date: dateStr,
-        title,
-        categoryId: matchedCategory?.id ?? defaultCatId,
-        amount,
-        payerPartnerId: matchedPartner?.id ?? defaultPartnerId,
-        payee,
-        paymentMethod,
-        checkNumber: paymentMethod === 'check' ? checkNum || 'ثبت‌نشده' : '',
-        checkDueDate: paymentMethod === 'check' ? dueStr || dateStr : '',
-        paymentStatus,
-        settlementTag: 'unsettled',
-        notes,
-        createdAt: nowIso,
-        updatedAt: nowIso,
+    const parsed = parseExcelExpensesTsv(pasteText, db);
+    if (parsed.validExpenses.length === 0) {
+      setPasteFeedback({
+        type: 'error',
+        text:
+          parsed.errors[0]?.message ??
+          'هیچ ردیف معتبری با عنوان و مبلغ صحیح یافت نشد. لطفاً قالب ستون‌ها را بررسی کنید.',
       });
-    }
-
-    if (imported.length === 0) {
-      setPasteFeedback('هیچ ردیف معتبری با عنوان و مبلغ صحیح یافت نشد.');
       return;
     }
 
-    onAddExpensesBatch(imported);
+    onAddExpensesBatch(parsed.validExpenses);
     setPasteText('');
-    setPasteFeedback(
-      `${toPersianDigits(imported.length)} ردیف با موفقیت اضافه شد${
-        skipped > 0 ? ` (${toPersianDigits(skipped)} ردیف نامعتبر نادیده گرفته شد)` : ''
-      }.`
-    );
+    setPasteFeedback({
+      type: 'success',
+      text: `${toPersianDigits(parsed.validExpenses.length)} ردیف هزینه با موفقیت به جدول اضافه شد${
+        parsed.errors.length > 0
+          ? ` (${toPersianDigits(parsed.errors.length)} ردیف دارای خطا ثبت نشد)`
+          : ''
+      }.`,
+    });
   };
 
   const hasActiveFilters = Boolean(
@@ -418,7 +328,7 @@ export function ExpensesGridView({
               type="button"
               onClick={() => {
                 setShowPasteBar((v) => !v);
-                setPasteFeedback('');
+                setPasteFeedback(null);
               }}
               className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
                 showPasteBar
@@ -450,7 +360,7 @@ export function ExpensesGridView({
           <div className="bg-[#F8FAFC] border border-slate-200 rounded-lg p-3.5 space-y-2.5">
             <div className="flex items-center justify-between">
               <div className="text-xs font-semibold text-[#0F2942]">
-                چسباندن چند ردیف از Excel (با جداکننده Tab)
+                ورود چندردیفی از Excel (جداشده با Tab)
               </div>
               <button
                 type="button"
@@ -460,24 +370,90 @@ export function ExpensesGridView({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <p className="text-[11px] text-slate-500">
-              ترتیب ستون‌های پیشنهادی: تاریخ شمسی، عنوان آیتم، دسته هزینه، مبلغ (تومان)، پرداخت‌کننده،
-              فروشنده، روش پرداخت، شماره چک، سررسید، وضعیت پرداخت، توضیحات (یا حالت سریع ۲ ستونه: عنوان
-              و مبلغ).
+            <p className="text-[11px] text-slate-600 leading-relaxed">
+              ترتیب ستون‌های استاندارد (۹ ستون):{' '}
+              <strong className="text-[#0F2942]">
+                تاریخ شمسی، عنوان آیتم، دسته هزینه، مبلغ، پرداخت‌کننده، پرداخت به، روش پرداخت،
+                وضعیت پرداخت، توضیحات
+              </strong>{' '}
+              (یا حالت سریع ۲ ستونه: عنوان آیتم و مبلغ). پیش‌فرض روش پرداخت «انتقال بانکی» و وضعیت
+              پرداخت «پرداخت‌شده» است.
             </p>
             <textarea
               rows={4}
               value={pasteText}
-              onChange={(e) => setPasteText(e.target.value)}
-              placeholder={'1404/03/20\tخرید سیمان پاکتی\tسیمان و گچ\t45000000\tمهندس محمدی\tمصالح فروشی امید\tانتقال بانکی'}
+              onChange={(e) => {
+                setPasteText(e.target.value);
+                if (pasteFeedback) setPasteFeedback(null);
+              }}
+              placeholder={
+                '1404/03/20\tخرید سیمان پاکتی\tسیمان و گچ\t45000000\tمهندس محمدی\tمصالح فروشی امید\tانتقال بانکی\tپرداخت‌شده\tتحویل پای کار'
+              }
               className="w-full p-2.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0D9488] tabular-nums"
             />
+
+            {/* Live Pre-Import Validation Summary */}
+            {pastePreview && (
+              <div className="space-y-2 text-[11px] tabular-nums">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="inline-flex items-center gap-1 text-[#0F766E] font-semibold">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    ردیف معتبر آماده ثبت: {toPersianDigits(pastePreview.validExpenses.length)}
+                  </span>
+                  {pastePreview.skippedHeader && (
+                    <span className="text-slate-500">ردیف سربرگ به‌صورت خودکار نادیده گرفته شد.</span>
+                  )}
+                  {pastePreview.errors.length > 0 && (
+                    <span className="inline-flex items-center gap-1 text-[#DC2626] font-medium">
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      ردیف دارای خطا: {toPersianDigits(pastePreview.errors.length)}
+                    </span>
+                  )}
+                </div>
+
+                {pastePreview.duplicateLineNumbers.length > 0 && (
+                  <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-md px-2.5 py-1.5">
+                    هشدار احتمال تکرار: ردیف‌های{' '}
+                    <strong>
+                      {pastePreview.duplicateLineNumbers.map((n) => toPersianDigits(n)).join('، ')}
+                    </strong>{' '}
+                    مشابه هزینه‌های موجود یا تکراری در همین متن هستند. در صورت تأیید، داده‌های قبلی
+                    تغییر نمی‌کنند و این ردیف‌ها به‌عنوان رکورد جدید اضافه می‌شوند.
+                  </div>
+                )}
+
+                {pastePreview.errors.length > 0 && (
+                  <div className="bg-red-50 border border-red-200 text-[#991B1B] rounded-md px-2.5 py-2 space-y-1 max-h-28 overflow-y-auto">
+                    {pastePreview.errors.slice(0, 6).map((err) => (
+                      <div key={err.lineNumber}>• {err.message}</div>
+                    ))}
+                    {pastePreview.errors.length > 6 && (
+                      <div className="text-red-700 font-medium">
+                        و {toPersianDigits(pastePreview.errors.length - 6)} خطای دیگر...
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs text-[#0F766E] font-medium">{pasteFeedback}</span>
+              <div>
+                {pasteFeedback && (
+                  <span
+                    className={`text-xs font-medium ${
+                      pasteFeedback.type === 'success' ? 'text-[#0F766E]' : 'text-[#DC2626]'
+                    }`}
+                  >
+                    {pasteFeedback.text}
+                  </span>
+                )}
+              </div>
               <button
                 type="button"
-                onClick={() => parseExcelTsvAndImport(pasteText)}
-                className="px-4 py-1.5 text-xs font-semibold text-white bg-[#0D9488] hover:bg-[#0F766E] rounded-md cursor-pointer"
+                onClick={handleConfirmExcelImport}
+                disabled={Boolean(pastePreview && pastePreview.validExpenses.length === 0)}
+                className="px-4 py-1.5 text-xs font-semibold text-white bg-[#0D9488] hover:bg-[#0F766E] disabled:bg-slate-300 rounded-md cursor-pointer"
               >
                 افزودن ردیف‌های اکسل به جدول
               </button>
@@ -493,7 +469,7 @@ export function ExpensesGridView({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="جست‌وجو در عنوان، فروشنده، شماره چک، توضیحات..."
+              placeholder="جست‌وجو در عنوان، پرداخت به، دسته، توضیحات..."
               className="w-full pr-8 pl-2.5 py-1.5 text-xs bg-[#F8FAFC] border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-[#0D9488]"
             />
           </div>
@@ -573,14 +549,14 @@ export function ExpensesGridView({
         </div>
       </section>
 
-      {/* Main Editable Excel-Style Spreadsheet Table */}
+      {/* Main Editable Excel-Style Spreadsheet Table (9 Optimized Columns, No Desktop Horizontal Scroll) */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="overflow-x-auto ledger-scroll">
-          <table className="w-full min-w-[1380px] border-collapse text-xs">
+          <table className="w-full min-w-[880px] border-collapse text-xs">
             <thead>
               <tr className="bg-[#F1F5F9] border-b border-slate-200 text-[#0F2942] font-semibold">
-                <th className="py-2.5 px-2 text-center w-10 border-l border-slate-200/80">ردیف</th>
-                <th className="py-2.5 px-2 text-right w-28 border-l border-slate-200/80">
+                <th className="py-2.5 px-1.5 text-center w-9 border-l border-slate-200/80">ردیف</th>
+                <th className="py-2.5 px-1.5 text-right w-[88px] border-l border-slate-200/80">
                   <button
                     type="button"
                     onClick={() => toggleSort('date')}
@@ -590,64 +566,52 @@ export function ExpensesGridView({
                     {renderSortIcon('date')}
                   </button>
                 </th>
-                <th className="py-2.5 px-2 text-right min-w-[190px] border-l border-slate-200/80">
+                <th className="py-2.5 px-1.5 text-right min-w-[145px] border-l border-slate-200/80">
                   عنوان آیتم
                 </th>
-                <th className="py-2.5 px-2 text-right w-36 border-l border-slate-200/80">
+                <th className="py-2.5 px-1.5 text-right w-[114px] border-l border-slate-200/80">
                   <button
                     type="button"
                     onClick={() => toggleSort('category')}
-                    className="inline-flex items-center gap-1 hover:text-[#0D9488] cursor-pointer"
+                    className="inline-flex items-center gap-1 hover:text-[#0D9488] cursor-pointer whitespace-nowrap"
                   >
                     دسته هزینه
                     {renderSortIcon('category')}
                   </button>
                 </th>
-                <th className="py-2.5 px-2 text-right w-36 border-l border-slate-200/80">
+                <th className="py-2.5 px-1.5 text-right w-[112px] border-l border-slate-200/80">
                   <button
                     type="button"
                     onClick={() => toggleSort('amount')}
-                    className="inline-flex items-center gap-1 hover:text-[#0D9488] cursor-pointer"
+                    className="inline-flex items-center gap-1 hover:text-[#0D9488] cursor-pointer whitespace-nowrap"
                   >
-                    مبلغ (تومان)
+                    مبلغ
                     {renderSortIcon('amount')}
                   </button>
                 </th>
-                <th className="py-2.5 px-2 text-right w-40 border-l border-slate-200/80">
+                <th className="py-2.5 px-1.5 text-right w-[116px] border-l border-slate-200/80">
                   <button
                     type="button"
                     onClick={() => toggleSort('payer')}
-                    className="inline-flex items-center gap-1 hover:text-[#0D9488] cursor-pointer"
+                    className="inline-flex items-center gap-1 hover:text-[#0D9488] cursor-pointer whitespace-nowrap"
                   >
                     پرداخت‌کننده
                     {renderSortIcon('payer')}
                   </button>
                 </th>
-                <th className="py-2.5 px-2 text-right w-36 border-l border-slate-200/80">
-                  پرداخت‌شونده
+                <th className="py-2.5 px-1.5 text-right w-[110px] border-l border-slate-200/80 whitespace-nowrap">
+                  پرداخت به
                 </th>
-                <th className="py-2.5 px-2 text-right w-28 border-l border-slate-200/80">
+                <th className="py-2.5 px-1.5 text-right w-[98px] border-l border-slate-200/80 whitespace-nowrap">
                   روش پرداخت
                 </th>
-                <th className="py-2.5 px-2 text-right w-28 border-l border-slate-200/80">
-                  شماره چک
-                </th>
-                <th className="py-2.5 px-2 text-right w-28 border-l border-slate-200/80">
-                  تاریخ سررسید
-                </th>
-                <th className="py-2.5 px-2 text-right w-28 border-l border-slate-200/80">
+                <th className="py-2.5 px-1.5 text-right w-[94px] border-l border-slate-200/80 whitespace-nowrap">
                   وضعیت پرداخت
                 </th>
-                <th
-                  className="py-2.5 px-2 text-right w-28 border-l border-slate-200/80"
-                  title="برچسب پیگیری داخلی — تسویه مالی واقعی صرفاً با ثبت انتقال وجه بین شرکا محاسبه می‌شود"
-                >
-                  تسویه شرکا
-                </th>
-                <th className="py-2.5 px-2 text-right min-w-[150px] border-l border-slate-200/80">
+                <th className="py-2.5 px-1.5 text-right min-w-[115px] border-l border-slate-200/80">
                   توضیحات
                 </th>
-                <th className="py-2.5 px-2 text-center w-16">حذف</th>
+                <th className="py-2.5 px-1.5 text-center w-12">حذف</th>
               </tr>
             </thead>
 
@@ -672,7 +636,7 @@ export function ExpensesGridView({
 
               {/* Always-Ready Inline Quick-Add Bottom Row (Zero Popups!) */}
               <tr className="bg-teal-50/40 border-t-2 border-teal-200">
-                <td className="py-2 px-2 text-center text-[#0F766E] font-bold border-l border-slate-200/80">
+                <td className="py-2 px-1.5 text-center text-[#0F766E] font-bold border-l border-slate-200/80">
                   +
                 </td>
                 <td className="p-1 border-l border-slate-200/80">
@@ -683,7 +647,7 @@ export function ExpensesGridView({
                     onKeyDown={handleDraftKeyDown}
                     placeholder="1404/03/20"
                     dir="ltr"
-                    className="w-full px-1.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:border-[#0D9488] text-left tabular-nums"
+                    className="w-full min-w-0 px-1.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:border-[#0D9488] text-left tabular-nums"
                   />
                 </td>
                 <td className="p-1 border-l border-slate-200/80">
@@ -693,15 +657,15 @@ export function ExpensesGridView({
                     value={draft.title}
                     onChange={(e) => setDraft({ ...draft, title: e.target.value })}
                     onKeyDown={handleDraftKeyDown}
-                    placeholder="عنوان هزینه جدید را بنویسید..."
-                    className="w-full px-1.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:border-[#0D9488]"
+                    placeholder="عنوان هزینه جدید..."
+                    className="w-full min-w-0 px-1.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:border-[#0D9488]"
                   />
                 </td>
                 <td className="p-1 border-l border-slate-200/80">
                   <select
                     value={draft.categoryId}
                     onChange={(e) => setDraft({ ...draft, categoryId: e.target.value })}
-                    className="w-full px-1 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-w-0 px-1 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:border-[#0D9488]"
                   >
                     {activeCategories.map((c) => (
                       <option key={c.id} value={c.id}>
@@ -721,14 +685,14 @@ export function ExpensesGridView({
                     onKeyDown={handleDraftKeyDown}
                     placeholder="مبلغ (تومان)"
                     dir="ltr"
-                    className="w-full px-1.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:border-[#0D9488] text-left font-semibold tabular-nums"
+                    className="w-full min-w-0 px-1.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:border-[#0D9488] text-left font-semibold tabular-nums"
                   />
                 </td>
                 <td className="p-1 border-l border-slate-200/80">
                   <select
                     value={draft.payerPartnerId}
                     onChange={(e) => setDraft({ ...draft, payerPartnerId: e.target.value })}
-                    className="w-full px-1 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-w-0 px-1 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:border-[#0D9488]"
                   >
                     {activePartners.map((p) => (
                       <option key={p.id} value={p.id}>
@@ -743,8 +707,8 @@ export function ExpensesGridView({
                     value={draft.payee}
                     onChange={(e) => setDraft({ ...draft, payee: e.target.value })}
                     onKeyDown={handleDraftKeyDown}
-                    placeholder="نام فروشنده"
-                    className="w-full px-1.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:border-[#0D9488]"
+                    placeholder="پرداخت به..."
+                    className="w-full min-w-0 px-1.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:border-[#0D9488]"
                   />
                 </td>
                 <td className="p-1 border-l border-slate-200/80">
@@ -753,7 +717,7 @@ export function ExpensesGridView({
                     onChange={(e) =>
                       setDraft({ ...draft, paymentMethod: e.target.value as PaymentMethod })
                     }
-                    className="w-full px-1 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-w-0 px-1 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:border-[#0D9488]"
                   >
                     {Object.entries(PAYMENT_METHOD_LABELS).map(([k, label]) => (
                       <option key={k} value={k}>
@@ -763,51 +727,15 @@ export function ExpensesGridView({
                   </select>
                 </td>
                 <td className="p-1 border-l border-slate-200/80">
-                  <input
-                    type="text"
-                    value={draft.checkNumber}
-                    disabled={draft.paymentMethod !== 'check'}
-                    onChange={(e) => setDraft({ ...draft, checkNumber: e.target.value })}
-                    onKeyDown={handleDraftKeyDown}
-                    placeholder={draft.paymentMethod === 'check' ? 'شماره چک' : '—'}
-                    dir="ltr"
-                    className="w-full px-1.5 py-1.5 text-xs bg-white disabled:bg-slate-100 disabled:text-slate-400 border border-slate-300 rounded focus:outline-none focus:border-[#0D9488] text-left tabular-nums"
-                  />
-                </td>
-                <td className="p-1 border-l border-slate-200/80">
-                  <input
-                    type="text"
-                    value={draft.checkDueDate}
-                    disabled={draft.paymentMethod !== 'check'}
-                    onChange={(e) => setDraft({ ...draft, checkDueDate: e.target.value })}
-                    onKeyDown={handleDraftKeyDown}
-                    placeholder={draft.paymentMethod === 'check' ? '1404/05/01' : '—'}
-                    dir="ltr"
-                    className="w-full px-1.5 py-1.5 text-xs bg-white disabled:bg-slate-100 disabled:text-slate-400 border border-slate-300 rounded focus:outline-none focus:border-[#0D9488] text-left tabular-nums"
-                  />
-                </td>
-                <td className="p-1 border-l border-slate-200/80">
                   <select
                     value={draft.paymentStatus}
                     onChange={(e) =>
                       setDraft({ ...draft, paymentStatus: e.target.value as PaymentStatus })
                     }
-                    className="w-full px-1 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-w-0 px-1 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:border-[#0D9488]"
                   >
                     <option value="paid">پرداخت‌شده</option>
                     <option value="unpaid">پرداخت‌نشده</option>
-                  </select>
-                </td>
-                <td className="p-1 border-l border-slate-200/80">
-                  <select
-                    value={draft.settlementTag}
-                    onChange={(e) =>
-                      setDraft({ ...draft, settlementTag: e.target.value as SettlementTag })
-                    }
-                    className="w-full px-1 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:border-[#0D9488]"
-                  >
-                    <option value="unsettled">تسویه‌نشده</option>
-                    <option value="settled">تسویه‌شده</option>
                   </select>
                 </td>
                 <td className="p-1 border-l border-slate-200/80">
@@ -817,14 +745,14 @@ export function ExpensesGridView({
                     onChange={(e) => setDraft({ ...draft, notes: e.target.value })}
                     onKeyDown={handleDraftKeyDown}
                     placeholder="توضیحات..."
-                    className="w-full px-1.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-w-0 px-1.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:border-[#0D9488]"
                   />
                 </td>
                 <td className="p-1 text-center">
                   <button
                     type="button"
                     onClick={handleCommitDraft}
-                    className="w-full py-1.5 px-2 text-xs font-semibold text-white bg-[#0D9488] hover:bg-[#0F766E] rounded transition-colors cursor-pointer"
+                    className="w-full py-1.5 px-1.5 text-xs font-semibold text-white bg-[#0D9488] hover:bg-[#0F766E] rounded transition-colors cursor-pointer"
                   >
                     ثبت
                   </button>
@@ -901,13 +829,9 @@ function EditableExpenseRow({
   const [titleDraft, setTitleDraft] = useState(expense.title);
   const [amountDraft, setAmountDraft] = useState(formatTomanEditable(expense.amount));
   const [payeeDraft, setPayeeDraft] = useState(expense.payee);
-  const [checkNumDraft, setCheckNumDraft] = useState(expense.checkNumber);
-  const [dueDraft, setDueDraft] = useState(expense.checkDueDate);
   const [notesDraft, setNotesDraft] = useState(expense.notes);
 
   const dateInvalid = !normalizeJalaliDate(dateDraft);
-  const checkDueInvalid = expense.paymentMethod === 'check' && !normalizeJalaliDate(dueDraft);
-  const checkNumMissing = expense.paymentMethod === 'check' && !checkNumDraft.trim();
 
   // Keep inactive category/partner accessible if used in this historical row
   const categoryOptions = useMemo(() => {
@@ -927,7 +851,7 @@ function EditableExpenseRow({
 
   return (
     <tr className="hover:bg-slate-50/80 transition-colors">
-      <td className="py-1.5 px-2 text-center text-slate-400 border-l border-slate-200/70">
+      <td className="py-1.5 px-1.5 text-center text-slate-400 border-l border-slate-200/70">
         {toPersianDigits(index + 1)}
       </td>
 
@@ -946,7 +870,7 @@ function EditableExpenseRow({
             }
           }}
           dir="ltr"
-          className={`w-full px-1.5 py-1 text-xs bg-transparent hover:bg-white focus:bg-white border rounded focus:outline-none text-left tabular-nums ${
+          className={`w-full min-w-0 px-1 py-1 text-xs bg-transparent hover:bg-white focus:bg-white border rounded focus:outline-none text-left tabular-nums ${
             dateInvalid
               ? 'border-red-400 bg-red-50'
               : 'border-transparent focus:border-[#0D9488]'
@@ -967,7 +891,7 @@ function EditableExpenseRow({
               setTitleDraft(expense.title);
             }
           }}
-          className="w-full px-1.5 py-1 text-xs font-medium text-[#0F172A] bg-transparent hover:bg-white focus:bg-white border border-transparent focus:border-[#0D9488] rounded focus:outline-none"
+          className="w-full min-w-0 px-1.5 py-1 text-xs font-medium text-[#0F172A] bg-transparent hover:bg-white focus:bg-white border border-transparent focus:border-[#0D9488] rounded focus:outline-none"
         />
       </td>
 
@@ -975,7 +899,7 @@ function EditableExpenseRow({
         <select
           value={expense.categoryId}
           onChange={(e) => onPatch({ categoryId: e.target.value })}
-          className="w-full px-1 py-1 text-xs bg-transparent hover:bg-white focus:bg-white border border-transparent focus:border-[#0D9488] rounded focus:outline-none"
+          className="w-full min-w-0 px-1 py-1 text-xs bg-transparent hover:bg-white focus:bg-white border border-transparent focus:border-[#0D9488] rounded focus:outline-none"
         >
           {categoryOptions.map((c) => (
             <option key={c.id} value={c.id}>
@@ -1004,7 +928,7 @@ function EditableExpenseRow({
             }
           }}
           dir="ltr"
-          className="w-full px-1.5 py-1 text-xs font-semibold text-[#0F2942] bg-transparent hover:bg-white focus:bg-white border border-transparent focus:border-[#0D9488] rounded focus:outline-none text-left tabular-nums"
+          className="w-full min-w-0 px-1 py-1 text-xs font-semibold text-[#0F2942] bg-transparent hover:bg-white focus:bg-white border border-transparent focus:border-[#0D9488] rounded focus:outline-none text-left tabular-nums"
         />
       </td>
 
@@ -1012,7 +936,7 @@ function EditableExpenseRow({
         <select
           value={expense.payerPartnerId}
           onChange={(e) => onPatch({ payerPartnerId: e.target.value })}
-          className="w-full px-1 py-1 text-xs bg-transparent hover:bg-white focus:bg-white border border-transparent focus:border-[#0D9488] rounded focus:outline-none"
+          className="w-full min-w-0 px-1 py-1 text-xs bg-transparent hover:bg-white focus:bg-white border border-transparent focus:border-[#0D9488] rounded focus:outline-none"
         >
           {partnerOptions.map((p) => (
             <option key={p.id} value={p.id}>
@@ -1031,23 +955,15 @@ function EditableExpenseRow({
             if (payeeDraft.trim() !== expense.payee) onPatch({ payee: payeeDraft.trim() });
           }}
           placeholder="—"
-          className="w-full px-1.5 py-1 text-xs text-slate-700 bg-transparent hover:bg-white focus:bg-white border border-transparent focus:border-[#0D9488] rounded focus:outline-none"
+          className="w-full min-w-0 px-1.5 py-1 text-xs text-slate-700 bg-transparent hover:bg-white focus:bg-white border border-transparent focus:border-[#0D9488] rounded focus:outline-none"
         />
       </td>
 
       <td className="p-1 border-l border-slate-200/70">
         <select
           value={expense.paymentMethod}
-          onChange={(e) => {
-            const method = e.target.value as PaymentMethod;
-            if (method === 'check' && !expense.checkDueDate) {
-              setDueDraft(expense.date);
-              onPatch({ paymentMethod: method, checkDueDate: expense.date });
-            } else {
-              onPatch({ paymentMethod: method });
-            }
-          }}
-          className="w-full px-1 py-1 text-xs bg-transparent hover:bg-white focus:bg-white border border-transparent focus:border-[#0D9488] rounded focus:outline-none"
+          onChange={(e) => onPatch({ paymentMethod: e.target.value as PaymentMethod })}
+          className="w-full min-w-0 px-1 py-1 text-xs bg-transparent hover:bg-white focus:bg-white border border-transparent focus:border-[#0D9488] rounded focus:outline-none"
         >
           {Object.entries(PAYMENT_METHOD_LABELS).map(([k, label]) => (
             <option key={k} value={k}>
@@ -1058,54 +974,10 @@ function EditableExpenseRow({
       </td>
 
       <td className="p-1 border-l border-slate-200/70">
-        <input
-          type="text"
-          value={expense.paymentMethod === 'check' ? checkNumDraft : ''}
-          disabled={expense.paymentMethod !== 'check'}
-          onChange={(e) => setCheckNumDraft(e.target.value)}
-          onBlur={() => {
-            if (checkNumDraft.trim() !== expense.checkNumber) {
-              onPatch({ checkNumber: checkNumDraft.trim() });
-            }
-          }}
-          placeholder={expense.paymentMethod === 'check' ? 'الزامی' : '—'}
-          dir="ltr"
-          className={`w-full px-1.5 py-1 text-xs bg-transparent hover:bg-white focus:bg-white disabled:bg-transparent disabled:text-slate-300 border rounded focus:outline-none text-left tabular-nums ${
-            checkNumMissing
-              ? 'border-amber-400 bg-amber-50'
-              : 'border-transparent focus:border-[#0D9488]'
-          }`}
-        />
-      </td>
-
-      <td className="p-1 border-l border-slate-200/70">
-        <input
-          type="text"
-          value={expense.paymentMethod === 'check' ? dueDraft : ''}
-          disabled={expense.paymentMethod !== 'check'}
-          onChange={(e) => setDueDraft(e.target.value)}
-          onBlur={() => {
-            const norm = normalizeJalaliDate(dueDraft);
-            if (norm) {
-              setDueDraft(norm);
-              if (norm !== expense.checkDueDate) onPatch({ checkDueDate: norm });
-            }
-          }}
-          placeholder={expense.paymentMethod === 'check' ? '1404/05/01' : '—'}
-          dir="ltr"
-          className={`w-full px-1.5 py-1 text-xs bg-transparent hover:bg-white focus:bg-white disabled:bg-transparent disabled:text-slate-300 border rounded focus:outline-none text-left tabular-nums ${
-            checkDueInvalid
-              ? 'border-amber-400 bg-amber-50'
-              : 'border-transparent focus:border-[#0D9488]'
-          }`}
-        />
-      </td>
-
-      <td className="p-1 border-l border-slate-200/70">
         <select
           value={expense.paymentStatus}
           onChange={(e) => onPatch({ paymentStatus: e.target.value as PaymentStatus })}
-          className={`w-full px-1 py-1 text-xs font-medium bg-transparent hover:bg-white focus:bg-white border border-transparent focus:border-[#0D9488] rounded focus:outline-none ${
+          className={`w-full min-w-0 px-1 py-1 text-xs font-medium bg-transparent hover:bg-white focus:bg-white border border-transparent focus:border-[#0D9488] rounded focus:outline-none ${
             expense.paymentStatus === 'paid' ? 'text-[#16A34A]' : 'text-[#DC2626]'
           }`}
         >
@@ -1119,19 +991,6 @@ function EditableExpenseRow({
       </td>
 
       <td className="p-1 border-l border-slate-200/70">
-        <select
-          value={expense.settlementTag}
-          onChange={(e) => onPatch({ settlementTag: e.target.value as SettlementTag })}
-          className={`w-full px-1 py-1 text-xs bg-transparent hover:bg-white focus:bg-white border border-transparent focus:border-[#0D9488] rounded focus:outline-none ${
-            expense.settlementTag === 'settled' ? 'text-[#0F766E]' : 'text-slate-500'
-          }`}
-        >
-          <option value="unsettled">تسویه‌نشده</option>
-          <option value="settled">تسویه‌شده</option>
-        </select>
-      </td>
-
-      <td className="p-1 border-l border-slate-200/70">
         <input
           type="text"
           value={notesDraft}
@@ -1140,7 +999,7 @@ function EditableExpenseRow({
             if (notesDraft.trim() !== expense.notes) onPatch({ notes: notesDraft.trim() });
           }}
           placeholder="—"
-          className="w-full px-1.5 py-1 text-xs text-slate-600 bg-transparent hover:bg-white focus:bg-white border border-transparent focus:border-[#0D9488] rounded focus:outline-none"
+          className="w-full min-w-0 px-1.5 py-1 text-xs text-slate-600 bg-transparent hover:bg-white focus:bg-white border border-transparent focus:border-[#0D9488] rounded focus:outline-none"
         />
       </td>
 

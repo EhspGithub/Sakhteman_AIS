@@ -10,6 +10,7 @@ import {
   createBackupEnvelope,
   parseAndValidateBackupJson,
 } from '../src/storage/backup.ts';
+import { parseExcelExpensesTsv } from '../src/utils/excelImport.ts';
 import type { Expense, ProjectDatabase } from '../src/types/models.ts';
 
 function makeTwoPartnerDb(): ProjectDatabase {
@@ -225,8 +226,9 @@ test('Scenario 9: Check payment with future due date -> pending alert -> marked 
   assert.deepEqual(validateExpense(checkExp), []);
   db.expenses.push(checkExp);
 
-  // Check validation fails if check number is missing
-  assert.ok(validateExpense({ ...checkExp, checkNumber: '' }).length > 0);
+  // Check validation allows empty check number/due date (removed from UI), but rejects malformed due date
+  assert.deepEqual(validateExpense({ ...checkExp, checkNumber: '', checkDueDate: '' }), []);
+  assert.ok(validateExpense({ ...checkExp, checkDueDate: 'invalid-date' }).length > 0);
 
   let report = calculateProjectFinancials(db, { todayJalali: '1404/04/05' });
   assert.equal(report.pendingChecks.length, 1);
@@ -428,4 +430,113 @@ test('Scenario 14: Complex 3-partner zero-sum invariant across land, share trans
   const settlementSum = report.netSettlements.reduce((s, item) => s + item.amount, 0);
   assert.equal(settlementSum, report.totalCreditsSum);
   assert.ok(report.netSettlements.length <= 2); // At most N - 1 transfers
+});
+
+test('Scenario 15: Excel multi-row TSV import parses 9-column and compact rows with defaults, errors, and duplicate detection', () => {
+  const db = makeTwoPartnerDb();
+  db.expenses.push(
+    makeExpense({
+      id: 'existing_1',
+      date: '1404/03/20',
+      title: 'خرید سیمان',
+      amount: 45_000_000,
+      payerPartnerId: 'partner_1',
+    })
+  );
+
+  const rawTsv = [
+    'تاریخ\tعنوان آیتم\tدسته هزینه\tمبلغ\tپرداخت‌کننده\tپرداخت به\tروش پرداخت\tوضعیت پرداخت\tتوضیحات',
+    '1404/03/20\tخرید سیمان\tمصالح ساختمانی\t45,000,000\tشریک اول\tمصالح امید\t\t\tتکراری با موجود',
+    '1404/03/22\tدستمزد آرماتوربندی\tاسکلت و بتن\t80000000\tشریک دوم\tاستاد کریمی\tنقدی\tپرداخت‌نشده\tطبقه اول',
+    'خرید میلگرد\t120000000',
+    '1404/99/99\tردیف تاریخ خراب\tمصالح\t1000000',
+    '1404/03/25\tردیف بدون مبلغ\tمصالح\t0',
+  ].join('\n');
+
+  const preview = parseExcelExpensesTsv(rawTsv, db, '1404/03/25');
+  assert.equal(preview.skippedHeader, true);
+  assert.equal(preview.validExpenses.length, 3);
+  assert.equal(preview.errors.length, 2);
+  assert.deepEqual(preview.duplicateLineNumbers, [2]);
+
+  // Row 1: defaults paymentMethod='transfer', paymentStatus='paid'
+  assert.equal(preview.validExpenses[0].paymentMethod, 'transfer');
+  assert.equal(preview.validExpenses[0].paymentStatus, 'paid');
+  assert.equal(preview.validExpenses[0].payee, 'مصالح امید');
+
+  // Row 2: explicit cash + unpaid + partner_2
+  assert.equal(preview.validExpenses[1].payerPartnerId, 'partner_2');
+  assert.equal(preview.validExpenses[1].paymentMethod, 'cash');
+  assert.equal(preview.validExpenses[1].paymentStatus, 'unpaid');
+  assert.equal(preview.validExpenses[1].notes, 'طبقه اول');
+
+  // Row 3: compact 2-column row uses todayOverride and defaults
+  assert.equal(preview.validExpenses[2].date, '1404/03/25');
+  assert.equal(preview.validExpenses[2].title, 'خرید میلگرد');
+  assert.equal(preview.validExpenses[2].amount, 120_000_000);
+  assert.equal(preview.validExpenses[2].paymentMethod, 'transfer');
+  assert.equal(preview.validExpenses[2].paymentStatus, 'paid');
+});
+
+test('Scenario 16: Editing land share transfer and editing/deleting share periods recalculate balances cleanly', () => {
+  const db = makeTwoPartnerDb();
+  db.land = {
+    totalAgreedValue: 10_000_000_000,
+    dealDate: '1404/01/01',
+    initialOwnershipShares: { partner_1: 10000, partner_2: 0 },
+    externalPayments: { partner_1: 10_000_000_000, partner_2: 0 },
+    initialOwnersNote: '',
+    description: '',
+  };
+  db.landShareTransfers.push({
+    id: 'lt_edit',
+    date: '1404/01/10',
+    sellerPartnerId: 'partner_1',
+    buyerPartnerId: 'partner_2',
+    shareBasisPoints: 5000,
+    agreedAmount: 5_000_000_000,
+    notes: 'توافق اولیه',
+    createdAt: '2025-04-01T00:00:00.000Z',
+  });
+  db.sharePeriods.push({
+    id: 'sp_2',
+    effectiveDate: '1404/05/01',
+    shares: { partner_1: 6000, partner_2: 4000 },
+    notes: 'بازه دوم',
+    createdAt: '2025-07-23T00:00:00.000Z',
+  });
+  db.expenses.push(
+    makeExpense({ id: 'e_p1', date: '1404/02/15', amount: 100_000_000, payerPartnerId: 'partner_1' }),
+    makeExpense({ id: 'e_p2', date: '1404/05/10', amount: 100_000_000, payerPartnerId: 'partner_1' })
+  );
+
+  // Edit land share transfer from 50% / 5B to 40% / 4B
+  db.landShareTransfers[0] = {
+    ...db.landShareTransfers[0],
+    shareBasisPoints: 4000,
+    agreedAmount: 4_000_000_000,
+  };
+  let report = calculateProjectFinancials(db);
+  assert.equal(report.partnerSummaries[0].currentLandOwnershipBasisPoints, 6000);
+  assert.equal(report.partnerSummaries[1].currentLandOwnershipBasisPoints, 4000);
+  assert.equal(report.partnerSummaries[0].landBalance, 4_000_000_000);
+  assert.equal(report.zeroSumInvariantDelta, 0);
+
+  // Edit share period sp_2 from 60/40 to 70/30
+  db.sharePeriods[1] = {
+    ...db.sharePeriods[1],
+    shares: { partner_1: 7000, partner_2: 3000 },
+  };
+  report = calculateProjectFinancials(db);
+  assert.equal(report.partnerSummaries[0].constructionShareObligation, 120_000_000); // 50M + 70M
+  assert.equal(report.partnerSummaries[1].constructionShareObligation, 80_000_000); // 50M + 30M
+  assert.equal(report.zeroSumInvariantDelta, 0);
+
+  // Delete share period sp_2 -> both expenses revert to sp_1 (50/50 -> 100M each) without deleting any expense
+  db.sharePeriods = db.sharePeriods.filter((sp) => sp.id !== 'sp_2');
+  report = calculateProjectFinancials(db);
+  assert.equal(db.expenses.length, 2);
+  assert.equal(report.partnerSummaries[0].constructionShareObligation, 100_000_000);
+  assert.equal(report.partnerSummaries[1].constructionShareObligation, 100_000_000);
+  assert.equal(report.zeroSumInvariantDelta, 0);
 });

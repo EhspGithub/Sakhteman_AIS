@@ -618,12 +618,9 @@ export function validateExpense(expense: Expense): string[] {
   if (!expense.payerPartnerId) {
     errors.push('شریک پرداخت‌کننده باید مشخص شود.');
   }
-  if (expense.paymentMethod === 'check') {
-    if (!expense.checkNumber.trim()) {
-      errors.push('برای پرداخت با چک، شماره چک الزامی است.');
-    }
+  if (expense.paymentMethod === 'check' && expense.checkDueDate.trim()) {
     if (!normalizeJalaliDate(expense.checkDueDate)) {
-      errors.push('برای پرداخت با چک، تاریخ سررسید شمسی معتبر الزامی است.');
+      errors.push('تاریخ سررسید چک معتبر نیست (قالب صحیح: 1404/01/15).');
     }
   }
   return errors;
