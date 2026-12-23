@@ -17,14 +17,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm install
+      - run: npm install --legacy-peer-deps
       - run: npm run lint
       - run: npm test
       - run: npm run build
       - run: npm run build:singlefile
       - name: Rename standalone HTML artifact
         run: |
-          VERSION="${GITHUB_REF_NAME:-v1.1.0}"
+          PKG_VER="v$(node -p "require('./package.json').version")"
+          VERSION="${GITHUB_REF_NAME}"
+          if [[ "$VERSION" != v* ]]; then VERSION="$PKG_VER"; fi
           mkdir -p release-artifacts
           cp dist-singlefile/index.html "release-artifacts/HesabSakhteman-Web-SingleFile-${VERSION}.html"
       - uses: actions/upload-artifact@v4
@@ -40,8 +42,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm install
-      - run: npm install --no-save electron electron-builder
+      - run: npm install --legacy-peer-deps
+      - run: npm install --no-save --legacy-peer-deps electron electron-builder
       - run: npm run build -- --base=./
       - run: npx electron-builder --win --config electron-builder.yml --publish never
       - uses: actions/upload-artifact@v4
