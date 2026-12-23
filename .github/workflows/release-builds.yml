@@ -42,6 +42,18 @@ jobs:
       - name: List built release files
         shell: bash
         run: ls -lh release-html/ release/*.exe
+      - name: Upload Windows EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HesabSakhteman-Windows-EXE-${{ github.ref_name }}
+          path: release/*.exe
+          if-no-files-found: error
+      - name: Upload standalone HTML artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HesabSakhteman-Web-SingleFile-${{ github.ref_name }}
+          path: release-html/*.html
+          if-no-files-found: error
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
