@@ -9,10 +9,38 @@ const EMERGENCY_BACKUP_KEY = 'emergency_pre_restore_v1';
 const LS_FALLBACK_KEY = 'hesab_sakhteman_fallback_v1';
 const LS_EMERGENCY_KEY = 'hesab_sakhteman_emergency_v1';
 
+export interface DesktopAppInfo {
+  version: string;
+  platform: string;
+  isPackaged: boolean;
+  isPortable: boolean;
+}
+
+export interface DesktopUpdateProgress {
+  phase: 'downloading' | 'verifying' | 'launching';
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+}
+
 interface ElectronDesktopBridge {
   loadDatabase: () => Promise<ProjectDatabase | null>;
   saveDatabase: (db: ProjectDatabase) => Promise<boolean>;
   saveEmergencySnapshot?: (db: ProjectDatabase) => Promise<boolean>;
+  getAppInfo?: () => Promise<DesktopAppInfo>;
+  checkForUpdates?: () => Promise<{
+    ok: boolean;
+    currentVersion: string;
+    release?: unknown;
+    error?: string;
+  }>;
+  downloadAndInstallUpdate?: (payload: {
+    downloadUrl: string;
+    fileName: string;
+    expectedSize: number;
+  }) => Promise<{ ok: boolean; fileName?: string; error?: string }>;
+  openExternalUrl?: (url: string) => Promise<boolean>;
+  onUpdateProgress?: (callback: (progress: DesktopUpdateProgress) => void) => () => void;
 }
 
 declare global {

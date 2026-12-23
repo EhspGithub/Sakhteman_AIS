@@ -7,6 +7,7 @@ import {
   MapPin,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   ShieldCheck,
@@ -52,6 +53,7 @@ import {
   type BackupValidationResult,
 } from '../storage/backup';
 import { getStorageRuntimeMode } from '../storage/storageAdapter';
+import { UpdateSettingsPanel } from './UpdateSettingsPanel';
 
 interface SettingsViewProps {
   db: ProjectDatabase;
@@ -73,7 +75,7 @@ interface SettingsViewProps {
   onLoadSampleProject: () => void;
 }
 
-type SettingsTab = 'project_land' | 'partners_shares' | 'categories' | 'backup' | 'audit';
+type SettingsTab = 'project_land' | 'partners_shares' | 'categories' | 'backup' | 'audit' | 'update';
 
 export function SettingsView({
   db,
@@ -554,6 +556,7 @@ export function SettingsView({
               { id: 'categories', label: 'دسته‌بندی هزینه‌ها', icon: Layers },
               { id: 'backup', label: 'پشتیبان‌گیری و بازیابی', icon: ShieldCheck },
               { id: 'audit', label: 'تاریخچه تغییرات', icon: History },
+              { id: 'update', label: 'بروزرسانی', icon: RefreshCw },
             ] as Array<{ id: SettingsTab; label: string; icon: typeof MapPin }>
           ).map(({ id, label, icon: Icon }) => (
             <button
@@ -2049,6 +2052,9 @@ export function SettingsView({
           </div>
         </section>
       )}
+
+      {/* TAB 6: APPLICATION UPDATE */}
+      {activeTab === 'update' && <UpdateSettingsPanel db={db} />}
     </div>
   );
 }

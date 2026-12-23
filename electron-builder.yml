@@ -20,7 +20,11 @@ win:
 nsis:
   artifactName: HesabSakhteman-Windows-Setup-v${version}.${ext}
   oneClick: false
+  perMachine: false
+  allowElevation: true
   allowToChangeInstallationDirectory: true
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: حساب ساختمان

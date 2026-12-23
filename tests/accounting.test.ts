@@ -11,6 +11,12 @@ import {
   parseAndValidateBackupJson,
 } from '../src/storage/backup.ts';
 import { parseExcelExpensesTsv } from '../src/utils/excelImport.ts';
+import {
+  compareSemver,
+  isSafeGitHubReleaseUrl,
+  parseLatestReleasePayload,
+  parseSemver,
+} from '../src/utils/updater.ts';
 import type { Expense, ProjectDatabase } from '../src/types/models.ts';
 
 function makeTwoPartnerDb(): ProjectDatabase {
@@ -539,4 +545,69 @@ test('Scenario 16: Editing land share transfer and editing/deleting share period
   assert.equal(report.partnerSummaries[0].constructionShareObligation, 100_000_000);
   assert.equal(report.partnerSummaries[1].constructionShareObligation, 100_000_000);
   assert.equal(report.zeroSumInvariantDelta, 0);
+});
+
+test('Scenario 17: Updater semver comparison, strict GitHub URL validation, and release asset extraction', () => {
+  assert.deepEqual(parseSemver('v1.2.1'), [1, 2, 1]);
+  assert.deepEqual(parseSemver('۱.۳.۰'), [1, 3, 0]);
+  assert.equal(parseSemver('invalid'), null);
+
+  assert.equal(compareSemver('1.3.0', '1.2.1'), 1);
+  assert.equal(compareSemver('v1.2.1', '1.2.1'), 0);
+  assert.equal(compareSemver('1.2.0', '1.2.1'), -1);
+
+  assert.equal(
+    isSafeGitHubReleaseUrl(
+      'https://github.com/EhspGithub/Sakhteman_AIS/releases/download/v1.3.0/HesabSakhteman-Windows-Setup-v1.3.0.exe'
+    ),
+    true
+  );
+  assert.equal(isSafeGitHubReleaseUrl('http://github.com/EhspGithub/Sakhteman_AIS/releases/tag/v1.3.0'), false);
+  assert.equal(isSafeGitHubReleaseUrl('https://evil.example.com/setup.exe'), false);
+  assert.equal(isSafeGitHubReleaseUrl('javascript:alert(1)'), false);
+
+  const parsed = parseLatestReleasePayload(
+    {
+      tag_name: 'v1.3.0',
+      name: 'HesabSakhteman-v1.3.0',
+      html_url: 'https://github.com/EhspGithub/Sakhteman_AIS/releases/tag/v1.3.0',
+      published_at: '2026-12-23T20:00:00Z',
+      body: 'افزودن قابلیت بروزرسانی مستقیم',
+      assets: [
+        {
+          name: 'HesabSakhteman-Windows-Setup-v1.3.0.exe',
+          size: 121_000_000,
+          browser_download_url:
+            'https://github.com/EhspGithub/Sakhteman_AIS/releases/download/v1.3.0/HesabSakhteman-Windows-Setup-v1.3.0.exe',
+        },
+        {
+          name: 'HesabSakhteman-Windows-Portable-v1.3.0.exe',
+          size: 110_000_000,
+          browser_download_url:
+            'https://github.com/EhspGithub/Sakhteman_AIS/releases/download/v1.3.0/HesabSakhteman-Windows-Portable-v1.3.0.exe',
+        },
+        {
+          name: 'HesabSakhteman-Web-SingleFile-v1.3.0.html',
+          size: 1_160_000,
+          browser_download_url:
+            'https://github.com/EhspGithub/Sakhteman_AIS/releases/download/v1.3.0/HesabSakhteman-Web-SingleFile-v1.3.0.html',
+        },
+        {
+          name: 'Untrusted-Setup.exe',
+          size: 1000,
+          browser_download_url: 'https://malicious.invalid/Untrusted-Setup.exe',
+        },
+      ],
+    },
+    '1.2.1'
+  );
+
+  assert.equal(parsed.hasUpdate, true);
+  assert.equal(parsed.latestVersion, '1.3.0');
+  assert.equal(parsed.setupExeAsset?.name, 'HesabSakhteman-Windows-Setup-v1.3.0.exe');
+  assert.equal(parsed.portableExeAsset?.name, 'HesabSakhteman-Windows-Portable-v1.3.0.exe');
+  assert.equal(parsed.singleFileHtmlAsset?.name, 'HesabSakhteman-Web-SingleFile-v1.3.0.html');
+
+  const upToDate = parseLatestReleasePayload({ tag_name: 'v1.2.1', assets: [] }, '1.2.1');
+  assert.equal(upToDate.hasUpdate, false);
 });
