@@ -1,0 +1,6 @@
+{
+  "name": "حساب ساختمان",
+  "description": "نرم‌افزار جامع، آفلاین و دقیق مدیریت حساب‌وکتاب پروژه ساختمانی مشارکتی، ارزش زمین، هزینه‌های ساخت و تسویه حساب شرکا",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

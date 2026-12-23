@@ -1,0 +1,69 @@
+name: Build & Release Hesab Sakhteman
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify-and-singlefile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - run: npm run build:singlefile
+      - name: Rename standalone HTML artifact
+        run: |
+          VERSION="${GITHUB_REF_NAME:-v1.0.0}"
+          mkdir -p release-artifacts
+          cp dist-singlefile/index.html "release-artifacts/HesabSakhteman-Web-SingleFile-${VERSION}.html"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: singlefile-html
+          path: release-artifacts/*.html
+
+  build-windows-exe:
+    needs: verify-and-singlefile
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm install --no-save electron electron-builder
+      - run: npm run build
+      - run: npx electron-builder --win --config electron-builder.yml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installers
+          path: release/*.exe
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [verify-and-singlefile, build-windows-exe]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: all-artifacts
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "HesabSakhteman-${{ github.ref_name }}"
+          generate_release_notes: true
+          files: |
+            all-artifacts/singlefile-html/*
+            all-artifacts/windows-installers/*

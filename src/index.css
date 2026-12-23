@@ -1,0 +1,126 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Vazirmatn", "Tahoma", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --color-navy-950: #091a2b;
+  --color-navy-900: #0f2942;
+  --color-navy-800: #173a5c;
+  --color-navy-700: #224e77;
+  --color-teal-600: #0d9488;
+  --color-teal-700: #0f766e;
+  --color-canvas: #f8fafc;
+  --color-surface: #ffffff;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    direction: rtl;
+    text-align: right;
+  }
+
+  body {
+    background-color: var(--color-canvas);
+    color: #0f172a;
+    font-feature-settings: "tnum" 1;
+  }
+
+  input,
+  select,
+  textarea,
+  button {
+    font-family: inherit;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+/* Custom sleek scrollbar for wide spreadsheet tables */
+.ledger-scroll::-webkit-scrollbar {
+  height: 8px;
+  width: 8px;
+}
+
+.ledger-scroll::-webkit-scrollbar-track {
+  background: #f1f5f9;
+}
+
+.ledger-scroll::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 4px;
+}
+
+.ledger-scroll::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+/* Dedicated A4 Persian Print / PDF layout */
+@media screen {
+  .print-only-report {
+    display: none !important;
+  }
+}
+
+@media print {
+  @page {
+    margin: 12mm 10mm 14mm 10mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    font-size: 10pt !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-report {
+    display: block !important;
+  }
+
+  table.print-table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: auto;
+  }
+
+  table.print-table thead {
+    display: table-header-group;
+  }
+
+  table.print-table tfoot {
+    display: table-footer-group;
+  }
+
+  table.print-table tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  table.print-table th,
+  table.print-table td {
+    border: 1px solid #cbd5e1;
+    padding: 5px 6px;
+    text-align: right;
+    vertical-align: middle;
+  }
+
+  table.print-table th {
+    background-color: #f1f5f9 !important;
+    color: #0f2942 !important;
+    font-weight: 700;
+  }
+
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
