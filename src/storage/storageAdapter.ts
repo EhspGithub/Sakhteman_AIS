@@ -12,8 +12,10 @@ const LS_EMERGENCY_KEY = 'hesab_sakhteman_emergency_v1';
 export interface DesktopAppInfo {
   version: string;
   platform: string;
+  arch?: string;
   isPackaged: boolean;
   isPortable: boolean;
+  runtime?: string;
 }
 
 export interface DesktopUpdateProgress {
@@ -23,30 +25,126 @@ export interface DesktopUpdateProgress {
   totalBytes: number;
 }
 
-interface ElectronDesktopBridge {
-  loadDatabase: () => Promise<ProjectDatabase | null>;
-  saveDatabase: (db: ProjectDatabase) => Promise<boolean>;
-  saveEmergencySnapshot?: (db: ProjectDatabase) => Promise<boolean>;
-  getAppInfo?: () => Promise<DesktopAppInfo>;
-  checkForUpdates?: () => Promise<{
-    ok: boolean;
-    currentVersion: string;
-    release?: unknown;
-    error?: string;
-  }>;
-  downloadAndInstallUpdate?: (payload: {
-    downloadUrl: string;
-    fileName: string;
-    expectedSize: number;
-  }) => Promise<{ ok: boolean; fileName?: string; error?: string }>;
-  openExternalUrl?: (url: string) => Promise<boolean>;
-  onUpdateProgress?: (callback: (progress: DesktopUpdateProgress) => void) => () => void;
+export interface DesktopUpdateCheckResponse {
+  ok: boolean;
+  currentVersion: string;
+  release?: unknown;
+  error?: string;
+}
+
+export interface DesktopInstallUpdateResponse {
+  ok: boolean;
+  fileName?: string;
+  error?: string;
+}
+
+interface TauriGlobalApi {
+  core?: {
+    invoke: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+  };
+  event?: {
+    listen: <T = unknown>(
+      event: string,
+      handler: (event: { payload: T }) => void
+    ) => Promise<() => void>;
+  };
 }
 
 declare global {
   interface Window {
-    hesabDesktop?: ElectronDesktopBridge;
+    __TAURI__?: TauriGlobalApi;
   }
+}
+
+function getTauriInvoke(): TauriGlobalApi['core'] | null {
+  if (typeof window !== 'undefined' && typeof window.__TAURI__?.core?.invoke === 'function') {
+    return window.__TAURI__.core;
+  }
+  return null;
+}
+
+export function isTauriDesktopRuntime(): boolean {
+  return getTauriInvoke() !== null;
+}
+
+export async function getDesktopAppInfo(): Promise<DesktopAppInfo | null> {
+  const core = getTauriInvoke();
+  if (!core) return null;
+  try {
+    return await core.invoke<DesktopAppInfo>('get_app_info');
+  } catch {
+    return null;
+  }
+}
+
+export async function desktopCheckForUpdates(): Promise<DesktopUpdateCheckResponse | null> {
+  const core = getTauriInvoke();
+  if (!core) return null;
+  return core.invoke<DesktopUpdateCheckResponse>('check_for_updates');
+}
+
+export async function desktopDownloadAndInstallUpdate(payload: {
+  downloadUrl: string;
+  fileName: string;
+  expectedSize: number;
+}): Promise<DesktopInstallUpdateResponse> {
+  const core = getTauriInvoke();
+  if (!core) {
+    return {
+      ok: false,
+      error: 'نصب مستقیم بروزرسانی فقط در نسخه دسکتاپ ویندوز پشتیبانی می‌شود.',
+    };
+  }
+  return core.invoke<DesktopInstallUpdateResponse>('download_and_install_update', {
+    downloadUrl: payload.downloadUrl,
+    fileName: payload.fileName,
+    expectedSize: payload.expectedSize,
+  });
+}
+
+export async function desktopOpenExternalUrl(url: string): Promise<boolean> {
+  const core = getTauriInvoke();
+  if (!core) return false;
+  try {
+    return await core.invoke<boolean>('open_external_url', { url });
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeDesktopUpdateProgress(
+  callback: (progress: DesktopUpdateProgress) => void
+): () => void {
+  if (typeof window === 'undefined' || typeof window.__TAURI__?.event?.listen !== 'function') {
+    return () => {};
+  }
+  let unlistenFn: (() => void) | null = null;
+  let disposed = false;
+
+  window.__TAURI__.event
+    .listen<DesktopUpdateProgress>('hesab:update-progress', (event) => {
+      if (!disposed && event?.payload) {
+        callback(event.payload);
+      }
+    })
+    .then((unlisten) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlistenFn = unlisten;
+      }
+    })
+    .catch(() => {
+      // Non-fatal
+    });
+
+  return () => {
+    disposed = true;
+    if (unlistenFn) {
+      unlistenFn();
+      unlistenFn = null;
+    }
+  };
 }
 
 function openIdb(): Promise<IDBDatabase> {
@@ -91,20 +189,24 @@ async function idbSet<T>(key: string, value: T): Promise<void> {
   });
 }
 
-export function getStorageRuntimeMode(): 'electron-sqlite' | 'browser-indexeddb' {
-  if (typeof window !== 'undefined' && window.hesabDesktop) {
-    return 'electron-sqlite';
+export function getStorageRuntimeMode(): 'tauri-desktop' | 'browser-indexeddb' {
+  if (isTauriDesktopRuntime()) {
+    return 'tauri-desktop';
   }
   return 'browser-indexeddb';
 }
 
 export async function loadProjectDatabase(): Promise<ProjectDatabase> {
-  // 1. Electron SQLite desktop runtime
-  if (typeof window !== 'undefined' && window.hesabDesktop) {
+  // 1. Tauri native desktop storage runtime (with automatic legacy Electron DB migration)
+  const core = getTauriInvoke();
+  if (core) {
     try {
-      const loaded = await window.hesabDesktop.loadDatabase();
-      if (loaded && loaded.project && Array.isArray(loaded.partners)) {
-        return loaded;
+      const raw = await core.invoke<string | null>('load_database');
+      if (raw) {
+        const parsed = JSON.parse(raw) as ProjectDatabase;
+        if (parsed && parsed.project && Array.isArray(parsed.partners)) {
+          return parsed;
+        }
       }
     } catch {
       // Fall through to seed
@@ -141,8 +243,11 @@ export async function loadProjectDatabase(): Promise<ProjectDatabase> {
 }
 
 export async function saveProjectDatabase(db: ProjectDatabase): Promise<void> {
-  if (typeof window !== 'undefined' && window.hesabDesktop) {
-    await window.hesabDesktop.saveDatabase(db);
+  const core = getTauriInvoke();
+  if (core) {
+    await core.invoke<boolean>('save_database', {
+      serializedJson: JSON.stringify(db),
+    });
     return;
   }
 
@@ -159,8 +264,11 @@ export async function saveProjectDatabase(db: ProjectDatabase): Promise<void> {
 }
 
 export async function saveEmergencySnapshot(db: ProjectDatabase): Promise<void> {
-  if (typeof window !== 'undefined' && window.hesabDesktop?.saveEmergencySnapshot) {
-    await window.hesabDesktop.saveEmergencySnapshot(db);
+  const core = getTauriInvoke();
+  if (core) {
+    await core.invoke<boolean>('save_emergency_snapshot', {
+      serializedJson: JSON.stringify(db),
+    });
     return;
   }
   try {
@@ -175,6 +283,20 @@ export async function saveEmergencySnapshot(db: ProjectDatabase): Promise<void> 
 }
 
 export async function loadEmergencySnapshot(): Promise<ProjectDatabase | null> {
+  const core = getTauriInvoke();
+  if (core) {
+    try {
+      const raw = await core.invoke<string | null>('load_emergency_snapshot');
+      if (raw) {
+        const parsed = JSON.parse(raw) as ProjectDatabase;
+        if (parsed && parsed.project) return parsed;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
   try {
     const snap = await idbGet<ProjectDatabase>(EMERGENCY_BACKUP_KEY);
     if (snap && snap.project) return snap;

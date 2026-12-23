@@ -4,6 +4,9 @@ dist/
 dist-singlefile/
 release/
 release-artifacts/
+release-out/
+src-tauri/target/
+src-tauri/gen/
 *.sqlite
 *.db
 coverage/

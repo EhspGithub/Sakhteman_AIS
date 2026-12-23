@@ -3,6 +3,7 @@ import {
   GITHUB_LATEST_RELEASE_API,
   GITHUB_REPO_SLUG,
 } from '../version';
+import { desktopCheckForUpdates } from '../storage/storageAdapter';
 import { toEnglishDigits, toPersianDigits } from './jalali';
 
 export interface ReleaseAssetInfo {
@@ -20,6 +21,7 @@ export interface UpdateCheckResult {
   publishedAt: string;
   notes: string;
   setupExeAsset: ReleaseAssetInfo | null;
+  msiAsset: ReleaseAssetInfo | null;
   portableExeAsset: ReleaseAssetInfo | null;
   singleFileHtmlAsset: ReleaseAssetInfo | null;
 }
@@ -117,6 +119,9 @@ export function parseLatestReleasePayload(
     verifiedAssets.find((a) => /\.exe$/i.test(a.name) && !/portable/i.test(a.name)) ??
     null;
 
+  const msiAsset =
+    verifiedAssets.find((a) => /\.msi$/i.test(a.name)) ?? null;
+
   const portableExeAsset =
     verifiedAssets.find((a) => /portable.*\.exe$/i.test(a.name)) ?? null;
 
@@ -140,19 +145,22 @@ export function parseLatestReleasePayload(
     publishedAt: typeof data.published_at === 'string' ? data.published_at : '',
     notes: typeof data.body === 'string' ? data.body.trim() : '',
     setupExeAsset,
+    msiAsset,
     portableExeAsset,
     singleFileHtmlAsset,
   };
 }
 
 export async function checkForAppUpdate(): Promise<UpdateCheckResult> {
-  // Prefer Electron main-process check when running in Windows Desktop app
-  if (typeof window !== 'undefined' && window.hesabDesktop?.checkForUpdates) {
-    const res = await window.hesabDesktop.checkForUpdates();
-    if (!res.ok || !res.release) {
-      throw new Error(res.error || 'بررسی بروزرسانی ناموفق بود. اتصال اینترنت خود را بررسی کنید.');
+  // Prefer Tauri native backend check when running in Windows Desktop app
+  const desktopRes = await desktopCheckForUpdates();
+  if (desktopRes !== null) {
+    if (!desktopRes.ok || !desktopRes.release) {
+      throw new Error(
+        desktopRes.error || 'بررسی بروزرسانی ناموفق بود. اتصال اینترنت خود را بررسی کنید.'
+      );
     }
-    return parseLatestReleasePayload(res.release, res.currentVersion || APP_VERSION);
+    return parseLatestReleasePayload(desktopRes.release, desktopRes.currentVersion || APP_VERSION);
   }
 
   // Fallback for browser / standalone single-file HTML runtime

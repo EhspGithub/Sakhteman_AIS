@@ -11,7 +11,12 @@ import {
 import type { ProjectDatabase } from '../types/models';
 import { APP_VERSION, GITHUB_RELEASES_PAGE_URL } from '../version';
 import {
+  desktopDownloadAndInstallUpdate,
+  desktopOpenExternalUrl,
+  getDesktopAppInfo,
+  isTauriDesktopRuntime,
   saveEmergencySnapshot,
+  subscribeDesktopUpdateProgress,
   type DesktopAppInfo,
 } from '../storage/storageAdapter';
 import {
@@ -40,37 +45,34 @@ export function UpdateSettingsPanel({ db }: UpdateSettingsPanelProps) {
 
   useEffect(() => {
     let mounted = true;
-    if (typeof window !== 'undefined' && window.hesabDesktop?.getAppInfo) {
-      window.hesabDesktop
-        .getAppInfo()
-        .then((info) => {
-          if (mounted) setDesktopInfo(info);
-        })
-        .catch(() => {
-          // Ignore info lookup errors
-        });
-    }
-    const unsubscribe = window.hesabDesktop?.onUpdateProgress?.((p) => {
+    getDesktopAppInfo()
+      .then((info) => {
+        if (mounted && info) setDesktopInfo(info);
+      })
+      .catch(() => {
+        // Ignore info lookup errors
+      });
+
+    const unsubscribe = subscribeDesktopUpdateProgress((p) => {
       if (mounted) setProgress(p);
     });
     return () => {
       mounted = false;
-      unsubscribe?.();
+      unsubscribe();
     };
   }, []);
 
   const currentVersion = desktopInfo?.version || APP_VERSION;
   const isWindowsDesktop = Boolean(
-    desktopInfo &&
-      desktopInfo.platform === 'win32' &&
-      typeof window !== 'undefined' &&
-      window.hesabDesktop?.downloadAndInstallUpdate
+    isTauriDesktopRuntime() &&
+      desktopInfo &&
+      (desktopInfo.platform === 'windows' || desktopInfo.platform === 'win32')
   );
 
   const runtimeLabel = desktopInfo
     ? desktopInfo.isPortable
-      ? 'نسخه پرتابل ویندوز (Desktop)'
-      : 'نسخه نصبی ویندوز (Desktop)'
+      ? 'نسخه پرتابل ویندوز (Tauri Desktop)'
+      : 'نسخه نصبی ویندوز (Tauri Desktop)'
     : 'نسخه وب / HTML آفلاین';
 
   const handleCheckUpdate = async () => {
@@ -93,8 +95,10 @@ export function UpdateSettingsPanel({ db }: UpdateSettingsPanelProps) {
     }
   };
 
+  const primaryInstallerAsset = updateResult?.setupExeAsset ?? updateResult?.msiAsset ?? null;
+
   const handleInstallWindowsUpdate = async () => {
-    if (!updateResult?.setupExeAsset || !window.hesabDesktop?.downloadAndInstallUpdate) return;
+    if (!primaryInstallerAsset || !isTauriDesktopRuntime()) return;
     setInstalling(true);
     setInstallError('');
     setInstallStatusMsg('');
@@ -102,17 +106,17 @@ export function UpdateSettingsPanel({ db }: UpdateSettingsPanelProps) {
       phase: 'downloading',
       percent: 0,
       downloadedBytes: 0,
-      totalBytes: updateResult.setupExeAsset.size,
+      totalBytes: primaryInstallerAsset.size,
     });
 
     try {
       // Save an automatic pre-update safety snapshot before launching installer
       await saveEmergencySnapshot(db).catch(() => {});
 
-      const res = await window.hesabDesktop.downloadAndInstallUpdate({
-        downloadUrl: updateResult.setupExeAsset.downloadUrl,
-        fileName: updateResult.setupExeAsset.name,
-        expectedSize: updateResult.setupExeAsset.size,
+      const res = await desktopDownloadAndInstallUpdate({
+        downloadUrl: primaryInstallerAsset.downloadUrl,
+        fileName: primaryInstallerAsset.name,
+        expectedSize: primaryInstallerAsset.size,
       });
 
       if (!res.ok) {
@@ -136,9 +140,7 @@ export function UpdateSettingsPanel({ db }: UpdateSettingsPanelProps) {
 
   const handleOpenExternal = (url: string) => {
     if (!isSafeGitHubReleaseUrl(url)) return;
-    if (window.hesabDesktop?.openExternalUrl) {
-      window.hesabDesktop.openExternalUrl(url).catch(() => {});
-    }
+    desktopOpenExternalUrl(url).catch(() => {});
   };
 
   const formatPublishedDate = (iso: string): string => {
@@ -287,7 +289,7 @@ export function UpdateSettingsPanel({ db }: UpdateSettingsPanelProps) {
                 </p>
               </div>
 
-              {isWindowsDesktop && updateResult.setupExeAsset && (
+              {isWindowsDesktop && primaryInstallerAsset && (
                 <button
                   type="button"
                   disabled={installing}
@@ -301,12 +303,12 @@ export function UpdateSettingsPanel({ db }: UpdateSettingsPanelProps) {
                   )}
                   {installing
                     ? 'در حال دریافت و آماده‌سازی نصب...'
-                    : `نصب بروزرسانی (${formatBytesMb(updateResult.setupExeAsset.size)})`}
+                    : `نصب بروزرسانی (${formatBytesMb(primaryInstallerAsset.size)})`}
                 </button>
               )}
             </div>
 
-            {/* Download & Install Progress Bar (Windows Electron) */}
+            {/* Download & Install Progress Bar (Windows Tauri) */}
             {installing && progress && (
               <div className="bg-white border border-sky-200 rounded-lg p-3.5 space-y-2 text-xs tabular-nums">
                 <div className="flex items-center justify-between text-[#0F2942] font-medium">
@@ -372,7 +374,7 @@ export function UpdateSettingsPanel({ db }: UpdateSettingsPanelProps) {
                       className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#0F2942] bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5 text-[#0D9488]" />
-                      نسخه نصبی ویندوز ({formatBytesMb(updateResult.setupExeAsset.size)})
+                      نسخه نصبی EXE ویندوز ({formatBytesMb(updateResult.setupExeAsset.size)})
                     </button>
                   ) : (
                     <a
@@ -382,6 +384,27 @@ export function UpdateSettingsPanel({ db }: UpdateSettingsPanelProps) {
                     >
                       <Download className="w-3.5 h-3.5" />
                       دانلود و نصب نسخه ویندوز ({formatBytesMb(updateResult.setupExeAsset.size)})
+                    </a>
+                  ))}
+
+                {updateResult.msiAsset &&
+                  (desktopInfo ? (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenExternal(updateResult.msiAsset!.downloadUrl)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#0F2942] bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      بسته نصب MSI ویندوز ({formatBytesMb(updateResult.msiAsset.size)})
+                    </button>
+                  ) : (
+                    <a
+                      href={updateResult.msiAsset.downloadUrl}
+                      download={updateResult.msiAsset.name}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#0F2942] bg-white border border-slate-300 hover:bg-slate-50 rounded-lg"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      بسته نصب MSI ویندوز ({formatBytesMb(updateResult.msiAsset.size)})
                     </a>
                   ))}
 

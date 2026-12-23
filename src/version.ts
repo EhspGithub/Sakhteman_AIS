@@ -1,7 +1,7 @@
 declare const __APP_VERSION__: string | undefined;
 
 export const APP_VERSION: string =
-  typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__ ? __APP_VERSION__ : '1.3.0';
+  typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__ ? __APP_VERSION__ : '2.0.0';
 
 export const GITHUB_REPO_OWNER = 'EhspGithub';
 export const GITHUB_REPO_NAME = 'Sakhteman_AIS';

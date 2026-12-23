@@ -1788,8 +1788,8 @@ export function SettingsView({
               <p className="text-xs text-slate-500 mt-0.5">
                 موتور ذخیره‌سازی فعلی:{' '}
                 <strong className="text-[#0F2942]">
-                  {getStorageRuntimeMode() === 'electron-sqlite'
-                    ? 'دیتابیس محلی SQLite (نسخه دسکتاپ)'
+                  {getStorageRuntimeMode() === 'tauri-desktop'
+                    ? 'حافظه محلی امن دسکتاپ (نسخه Tauri ویندوز)'
                     : 'حافظه محلی آفلاین IndexedDB (مرورگر / نسخه تک‌فایلی)'}
                 </strong>
               </p>

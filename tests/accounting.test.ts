@@ -576,13 +576,19 @@ test('Scenario 17: Updater semver comparison, strict GitHub URL validation, and 
       assets: [
         {
           name: 'HesabSakhteman-Windows-Setup-v1.3.0.exe',
-          size: 121_000_000,
+          size: 5_200_000,
           browser_download_url:
             'https://github.com/EhspGithub/Sakhteman_AIS/releases/download/v1.3.0/HesabSakhteman-Windows-Setup-v1.3.0.exe',
         },
         {
+          name: 'HesabSakhteman-Windows-Setup-v1.3.0.msi',
+          size: 6_400_000,
+          browser_download_url:
+            'https://github.com/EhspGithub/Sakhteman_AIS/releases/download/v1.3.0/HesabSakhteman-Windows-Setup-v1.3.0.msi',
+        },
+        {
           name: 'HesabSakhteman-Windows-Portable-v1.3.0.exe',
-          size: 110_000_000,
+          size: 4_800_000,
           browser_download_url:
             'https://github.com/EhspGithub/Sakhteman_AIS/releases/download/v1.3.0/HesabSakhteman-Windows-Portable-v1.3.0.exe',
         },
@@ -605,6 +611,7 @@ test('Scenario 17: Updater semver comparison, strict GitHub URL validation, and 
   assert.equal(parsed.hasUpdate, true);
   assert.equal(parsed.latestVersion, '1.3.0');
   assert.equal(parsed.setupExeAsset?.name, 'HesabSakhteman-Windows-Setup-v1.3.0.exe');
+  assert.equal(parsed.msiAsset?.name, 'HesabSakhteman-Windows-Setup-v1.3.0.msi');
   assert.equal(parsed.portableExeAsset?.name, 'HesabSakhteman-Windows-Portable-v1.3.0.exe');
   assert.equal(parsed.singleFileHtmlAsset?.name, 'HesabSakhteman-Web-SingleFile-v1.3.0.html');
 
