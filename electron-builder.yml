@@ -15,10 +15,12 @@ win:
     - target: portable
       arch:
         - x64
-  artifactName: HesabSakhteman-Windows-${target}-v${version}.${ext}
 nsis:
+  artifactName: HesabSakhteman-Windows-Setup-v${version}.${ext}
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: حساب ساختمان
+portable:
+  artifactName: HesabSakhteman-Windows-Portable-v${version}.${ext}
