@@ -70,6 +70,7 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [toast, setToast] = useState<string>('');
   const [printConfig, setPrintConfig] = useState<PrintReportConfig | null>(null);
+  const [settingsVersion, setSettingsVersion] = useState(0);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -499,6 +500,7 @@ export default function App() {
       };
       await saveProjectDatabase(restored);
       setDb(restored);
+      setSettingsVersion((v) => v + 1);
       showToast('فایل پشتیبان با موفقیت بازیابی شد.');
     },
     [db, showToast]
@@ -509,6 +511,7 @@ export default function App() {
     if (!snap) return false;
     await saveProjectDatabase(snap);
     setDb(snap);
+    setSettingsVersion((v) => v + 1);
     showToast('اطلاعات از اسنپ‌شات اضطراری بازگردانده شد.');
     return true;
   }, [showToast]);
@@ -516,10 +519,17 @@ export default function App() {
   const handleResetBlankProject = useCallback(() => {
     if (db) saveEmergencySnapshot(db).catch(() => {});
     const blank = createBlankProjectDatabase();
+    blank.auditLogs = [
+      {
+        ...blank.auditLogs[0],
+        summary: 'پاک کردن دیتای نمونه و ایجاد پروژه خام جدید',
+      },
+    ];
     saveProjectDatabase(blank).catch(() => {});
     setDb(blank);
+    setSettingsVersion((v) => v + 1);
     setActiveSection('settings');
-    showToast('پروژه خام جدید ایجاد شد.');
+    showToast('دیتای نمونه پاک شد و پروژه خام برای ثبت اطلاعات شما آماده است.');
   }, [db, showToast]);
 
   const handleLoadSampleProject = useCallback(() => {
@@ -527,6 +537,7 @@ export default function App() {
     const sample = createInitialSeedDatabase();
     saveProjectDatabase(sample).catch(() => {});
     setDb(sample);
+    setSettingsVersion((v) => v + 1);
     setActiveSection('dashboard');
     showToast('پروژه نمونه با سناریوی واقعی زمین و ساخت بارگذاری شد.');
   }, [db, showToast]);
@@ -703,6 +714,7 @@ export default function App() {
 
             {activeSection === 'settings' && (
               <SettingsView
+                key={settingsVersion}
                 db={db}
                 onUpdateProject={handleUpdateProject}
                 onUpdateLand={handleUpdateLand}

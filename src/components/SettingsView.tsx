@@ -162,6 +162,7 @@ export function SettingsView({
   const [pendingRestore, setPendingRestore] = useState<BackupValidationResult | null>(null);
   const [backupMessage, setBackupMessage] = useState('');
   const [confirmResetMode, setConfirmResetMode] = useState<'blank' | 'sample' | null>(null);
+  const [confirmClearSampleTop, setConfirmClearSampleTop] = useState(false);
 
   const partnerMap = useMemo(() => new Map(db.partners.map((p) => [p.id, p.name])), [db.partners]);
   const currentLandOwnership = useMemo(
@@ -391,32 +392,71 @@ export function SettingsView({
 
   return (
     <div className="space-y-5">
-      {/* Sub-Tabs */}
-      <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-lg w-fit">
-        {(
-          [
-            { id: 'project_land', label: 'پروژه و زمین', icon: MapPin },
-            { id: 'partners_shares', label: 'شرکا و درصد مشارکت', icon: Users },
-            { id: 'categories', label: 'دسته‌بندی هزینه‌ها', icon: Layers },
-            { id: 'backup', label: 'پشتیبان‌گیری و بازیابی', icon: ShieldCheck },
-            { id: 'audit', label: 'تاریخچه تغییرات', icon: History },
-          ] as Array<{ id: SettingsTab; label: string; icon: typeof MapPin }>
-        ).map(({ id, label, icon: Icon }) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setActiveTab(id)}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-              activeTab === id
-                ? 'bg-white text-[#0F2942] shadow-xs font-semibold'
-                : 'text-slate-600 hover:text-[#0F2942]'
-            }`}
-          >
-            <Icon className="w-3.5 h-3.5" />
-            {label}
-          </button>
-        ))}
+      {/* Sub-Tabs & Quick Clear Sample Data Action */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-lg w-fit">
+          {(
+            [
+              { id: 'project_land', label: 'پروژه و زمین', icon: MapPin },
+              { id: 'partners_shares', label: 'شرکا و درصد مشارکت', icon: Users },
+              { id: 'categories', label: 'دسته‌بندی هزینه‌ها', icon: Layers },
+              { id: 'backup', label: 'پشتیبان‌گیری و بازیابی', icon: ShieldCheck },
+              { id: 'audit', label: 'تاریخچه تغییرات', icon: History },
+            ] as Array<{ id: SettingsTab; label: string; icon: typeof MapPin }>
+          ).map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setActiveTab(id)}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                activeTab === id
+                  ? 'bg-white text-[#0F2942] shadow-xs font-semibold'
+                  : 'text-slate-600 hover:text-[#0F2942]'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setConfirmClearSampleTop((prev) => !prev)}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#DC2626] bg-white border border-red-200 hover:bg-red-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+        >
+          <Trash2 className="w-3.5 h-3.5" />
+          پاک کردن دیتای نمونه
+        </button>
       </div>
+
+      {confirmClearSampleTop && (
+        <div className="bg-red-50 border border-red-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <p className="text-[#991B1B] leading-relaxed">
+            آیا مطمئن هستید که می‌خواهید دیتای نمونه پاک شود و یک پروژه خام بدون هزینه و انتقال وجه
+            ایجاد گردد؟ پیش از پاک‌سازی، یک نسخه اضطراری خودکار از اطلاعات فعلی ذخیره می‌شود.
+          </p>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmClearSampleTop(false);
+                onResetBlankProject();
+              }}
+              className="px-3.5 py-1.5 font-semibold text-white bg-[#DC2626] hover:bg-red-700 rounded-lg cursor-pointer"
+            >
+              بله، پاک کردن دیتای نمونه
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmClearSampleTop(false)}
+              className="px-3 py-1.5 text-slate-600 hover:text-slate-900 cursor-pointer"
+            >
+              انصراف
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* TAB 1: PROJECT & LAND */}
       {activeTab === 'project_land' && (
@@ -1404,7 +1444,7 @@ export function SettingsView({
                 <div className="flex items-center gap-2 bg-red-50 border border-red-200 px-3 py-1.5 rounded-lg text-xs">
                   <span className="text-[#DC2626] font-medium">
                     {confirmResetMode === 'blank'
-                      ? 'آیا از پاک‌سازی و شروع پروژه خام مطمئن هستید؟'
+                      ? 'آیا از پاک کردن دیتای نمونه و شروع پروژه خام مطمئن هستید؟'
                       : 'اطلاعات فعلی با پروژه نمونه جایگزین شود؟'}
                   </span>
                   <button
@@ -1433,7 +1473,7 @@ export function SettingsView({
                     onClick={() => setConfirmResetMode('blank')}
                     className="px-3.5 py-2 text-xs font-medium text-[#DC2626] border border-red-200 hover:bg-red-50 rounded-lg cursor-pointer"
                   >
-                    شروع پروژه خام جدید
+                    پاک کردن دیتای نمونه (شروع پروژه خام)
                   </button>
                   <button
                     type="button"
