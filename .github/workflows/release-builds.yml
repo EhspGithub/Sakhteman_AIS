@@ -10,60 +10,44 @@ permissions:
   contents: write
 
 jobs:
-  verify-and-singlefile:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: npm install --legacy-peer-deps
-      - run: npm run lint
-      - run: npm test
-      - run: npm run build
-      - run: npm run build:singlefile
-      - name: Rename standalone HTML artifact
-        run: |
-          PKG_VER="v$(node -p "require('./package.json').version")"
-          VERSION="${GITHUB_REF_NAME}"
-          if [[ "$VERSION" != v* ]]; then VERSION="$PKG_VER"; fi
-          mkdir -p release-artifacts
-          cp dist-singlefile/index.html "release-artifacts/HesabSakhteman-Web-SingleFile-${VERSION}.html"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: singlefile-html
-          path: release-artifacts/*.html
-
-  build-windows-exe:
-    needs: verify-and-singlefile
+  build-and-release:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm install --legacy-peer-deps
-      - run: npm install --save-dev --legacy-peer-deps electron electron-builder
-      - run: npm run build -- --base=./
-      - run: npx electron-builder --win --config electron-builder.yml --publish never
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows-installers
-          path: release/*.exe
-
-  publish-release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [verify-and-singlefile, build-windows-exe]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: all-artifacts
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+      - name: Type-check & unit tests
+        run: |
+          npm run lint
+          npm test
+      - name: Build standalone single-file HTML
+        run: npm run build:singlefile
+      - name: Prepare standalone HTML release file
+        shell: bash
+        run: |
+          PKG_VER="v$(node -p "require('./package.json').version")"
+          VERSION="${GITHUB_REF_NAME}"
+          if [[ "$VERSION" != v* ]]; then VERSION="$PKG_VER"; fi
+          mkdir -p release-html
+          cp dist-singlefile/index.html "release-html/HesabSakhteman-Web-SingleFile-${VERSION}.html"
+      - name: Install Electron packager
+        run: npm install --save-dev --legacy-peer-deps electron electron-builder
+      - name: Build Electron web bundle & Windows EXE installers
+        run: |
+          npm run build:electron
+          npx electron-builder --win --config electron-builder.yml --publish never
+      - name: List built release files
+        shell: bash
+        run: ls -lh release-html/ release/*.exe
       - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           name: "HesabSakhteman-${{ github.ref_name }}"
           generate_release_notes: true
           files: |
-            all-artifacts/singlefile-html/*
-            all-artifacts/windows-installers/*
+            release-html/*.html
+            release/*.exe
